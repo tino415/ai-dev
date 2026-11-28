@@ -1,11 +1,16 @@
+use crate::core::valid_name;
 use crate::model::Block;
 
-const WHY: &str = "Why: ";
+const NAME: &str = "Name:";
+const DESCRIPTION: &str = "Description:";
+const WHY: &str = "Why:";
 
 pub struct SavedBlock {
     pub id: String,
     pub session: String,
     pub author: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
     pub why: Option<String>,
     pub code: String,
 }
@@ -14,8 +19,15 @@ pub fn serialize(notebook: &str, blocks: &[Block]) -> String {
     let mut text = format!("# {notebook}\n");
     for block in blocks.iter().filter(|block| !block.state.is_dropped()) {
         text.push('\n');
-        if let Some(why) = &block.why {
-            text.push_str(&format!("{WHY}{}\n", one_line(why)));
+        let labels = [
+            (NAME, &block.name),
+            (DESCRIPTION, &block.description),
+            (WHY, &block.why),
+        ];
+        for (label, value) in labels {
+            if let Some(value) = value {
+                text.push_str(&format!("{label} {}\n", one_line(value)));
+            }
         }
         let fence = "`".repeat(longest_backtick_run(&block.code).max(2) + 1);
         text.push_str(&format!(
@@ -31,6 +43,8 @@ pub enum FileError {
     BlockWithoutId,
     RepeatedId(String),
     UnsafeId(String),
+    RepeatedName(String),
+    UnsafeName(String),
 }
 
 impl FileError {
@@ -41,14 +55,39 @@ impl FileError {
             FileError::UnsafeId(id) => {
                 format!("{notebook}.md: block id {id} uses more than a-z, A-Z, 0-9, - and _")
             }
+            FileError::RepeatedName(name) => {
+                format!("{notebook}.md: block name {name} is used twice")
+            }
+            FileError::UnsafeName(name) => format!(
+                "{notebook}.md: block name {name} uses more than a-z, 0-9, - and _, or is over 40 characters"
+            ),
         }
     }
 }
 
 pub fn parse(text: &str) -> Result<Vec<SavedBlock>, FileError> {
     let blocks = parse_blocks(text);
+    check_ids(&blocks)?;
+    check_names(&blocks)?;
+    Ok(blocks)
+}
+
+fn check_names(blocks: &[SavedBlock]) -> Result<(), FileError> {
     let mut seen = std::collections::HashSet::new();
-    for block in &blocks {
+    for name in blocks.iter().filter_map(|block| block.name.as_deref()) {
+        if !valid_name(name) {
+            return Err(FileError::UnsafeName(name.to_string()));
+        }
+        if !seen.insert(name) {
+            return Err(FileError::RepeatedName(name.to_string()));
+        }
+    }
+    Ok(())
+}
+
+fn check_ids(blocks: &[SavedBlock]) -> Result<(), FileError> {
+    let mut seen = std::collections::HashSet::new();
+    for block in blocks {
         if block.id.is_empty() {
             return Err(FileError::BlockWithoutId);
         }
@@ -63,20 +102,50 @@ pub fn parse(text: &str) -> Result<Vec<SavedBlock>, FileError> {
             return Err(FileError::RepeatedId(block.id.clone()));
         }
     }
-    Ok(blocks)
+    Ok(())
+}
+
+#[derive(Default)]
+struct Labels {
+    name: Option<String>,
+    description: Option<String>,
+    why: Option<String>,
+}
+
+impl Labels {
+    fn read(mut self, line: &str) -> Labels {
+        let slots = [
+            (NAME, &mut self.name),
+            (DESCRIPTION, &mut self.description),
+            (WHY, &mut self.why),
+        ];
+        let Some((slot, value)) = slots
+            .into_iter()
+            .find_map(|(label, slot)| line.strip_prefix(label).map(|value| (slot, value)))
+        else {
+            return Labels::default();
+        };
+        *slot = Some(value.trim().to_string()).filter(|value| !value.is_empty());
+        self
+    }
 }
 
 fn parse_blocks(text: &str) -> Vec<SavedBlock> {
     let mut blocks = Vec::new();
     let mut lines = text.lines();
-    let mut why = None;
+    let mut labels = Labels::default();
     while let Some(line) = lines.next() {
         let fence_len = line.chars().take_while(|c| *c == '`').count();
         let info = &line[fence_len..];
         if fence_len < 3 || !info.starts_with("sh ") {
-            why = line.strip_prefix(WHY).map(str::to_string);
+            labels = labels.read(line);
             continue;
         }
+        let Labels {
+            name,
+            description,
+            why,
+        } = std::mem::take(&mut labels);
         let fence = "`".repeat(fence_len);
         let code: Vec<&str> = lines
             .by_ref()
@@ -86,7 +155,9 @@ fn parse_blocks(text: &str) -> Vec<SavedBlock> {
             id: field(info, "id"),
             session: field(info, "session"),
             author: field(info, "author"),
-            why: why.take(),
+            name,
+            description,
+            why,
             code: code.join("\n"),
         });
     }
@@ -153,6 +224,106 @@ mod tests {
         assert_eq!(
             (parsed[0].code.as_str(), parsed[0].why.as_deref()),
             ("ls", None)
+        );
+    }
+
+    const NAMED: &str = "# nb\n\nName: pod-restarts\nDescription: Lists the pods.\nWhy: check the logs\n```sh session=prod author=claude-1 id=abc\nls\n```\n";
+
+    #[test]
+    fn a_named_block_round_trips_through_the_file() {
+        let mut block = Block::new("nb", "prod", "ls", "claude-1");
+        block.id = "abc".into();
+        block.name = Some("pod-restarts".into());
+        block.description = Some("Lists the pods.".into());
+        block.why = Some("check the logs".into());
+        assert_eq!(serialize("nb", &[block]), NAMED);
+        let parsed = parse(NAMED).unwrap();
+        assert_eq!(
+            (
+                parsed[0].name.as_deref(),
+                parsed[0].description.as_deref(),
+                parsed[0].why.as_deref(),
+                parsed[0].code.as_str(),
+            ),
+            (
+                Some("pod-restarts"),
+                Some("Lists the pods."),
+                Some("check the logs"),
+                "ls"
+            )
+        );
+    }
+
+    #[test]
+    fn reads_the_labels_above_a_fence_in_any_order() {
+        let text = "# nb\n\nWhy: check the logs\nName: pod-restarts\nDescription: Lists the pods.\n```sh session=prod author=claude-1 id=abc\nls\n```\n";
+        let parsed = parse(text).unwrap();
+        assert_eq!(
+            (
+                parsed[0].name.as_deref(),
+                parsed[0].description.as_deref(),
+                parsed[0].why.as_deref()
+            ),
+            (
+                Some("pod-restarts"),
+                Some("Lists the pods."),
+                Some("check the logs")
+            )
+        );
+    }
+
+    #[test]
+    fn another_line_between_the_labels_and_the_fence_drops_them() {
+        let text = "# nb\n\nName: pod-restarts\nWhy: check the logs\n\n```sh session=prod author=claude-1 id=abc\nls\n```\n";
+        let parsed = parse(text).unwrap();
+        assert_eq!(
+            (parsed[0].name.as_deref(), parsed[0].why.as_deref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn a_label_with_an_empty_value_is_not_set() {
+        let text =
+            "# nb\n\nName:\nDescription: \n```sh session=prod author=human id=abc\nls\n```\n";
+        let parsed = parse(text).unwrap();
+        assert_eq!(
+            (parsed[0].name.as_deref(), parsed[0].description.as_deref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn loads_a_file_written_before_blocks_had_a_name() {
+        let parsed = parse(
+            "# nb\n\nWhy: check the logs\n```sh session=prod author=claude-1 id=abc\nls\n```\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                parsed[0].name.as_deref(),
+                parsed[0].description.as_deref(),
+                parsed[0].why.as_deref()
+            ),
+            (None, None, Some("check the logs"))
+        );
+    }
+
+    #[test]
+    fn a_name_used_twice_is_an_error() {
+        let text = "# nb\n\nName: pod-restarts\n```sh session=prod author=human id=abc\nls\n```\n\nName: pod-restarts\n```sh session=prod author=human id=def\npwd\n```\n";
+        assert_eq!(
+            parse(text).err().unwrap().message("nb"),
+            "nb.md: block name pod-restarts is used twice"
+        );
+    }
+
+    #[test]
+    fn a_name_valid_name_refuses_is_an_error() {
+        let text = "# nb\n\nName: Pod Restarts\n```sh session=prod author=human id=abc\nls\n```\n";
+        assert_eq!(
+            parse(text).err().unwrap().message("nb"),
+            "nb.md: block name Pod Restarts uses more than a-z, 0-9, - and _, or is over 40 characters"
         );
     }
 

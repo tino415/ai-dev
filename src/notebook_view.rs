@@ -346,6 +346,16 @@ fn block_view(version: u64, core: &Core, block: &Block) -> String {
     let by_agent = block.proposed_by_agent();
     let reads_wait_for_a_click = reads_wait_for_a_click(core, block);
     let (badge, state) = state_badge(block);
+    let name = block
+        .name
+        .as_ref()
+        .map(|name| format!("<b class=\"bname\">{}</b>", esc(name)))
+        .unwrap_or_default();
+    let description = block
+        .description
+        .as_ref()
+        .map(|description| format!("<div class=\"what\">{}</div>", esc(description)))
+        .unwrap_or_default();
     let why = block
         .why
         .as_ref()
@@ -360,8 +370,8 @@ fn block_view(version: u64, core: &Core, block: &Block) -> String {
         String::new()
     };
     format!(
-        "<div class=\"block {side}\" {live}><div class=\"bhead\"><span class=\"who\">{who}</span> → <b>{session}</b>\
-<span class=\"state {badge}\">{state}</span></div>{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
+        "<div class=\"block {side}\" {live}><div class=\"bhead\">{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
+<span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
         who = if by_agent {
             esc(&block.author)
@@ -589,7 +599,9 @@ fn composer(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) 
         .collect();
     format!(
         "<div class=\"block me\" {live}><div class=\"bhead\"><span class=\"who\">me</span> → <select name=\"session\">{options}</select>\
+<input name=\"name\" placeholder=\"name (optional)\" autocapitalize=\"none\" spellcheck=\"false\">\
 <span class=\"state s-draft\">draft</span></div>\
+<input class=\"describe\" name=\"description\" placeholder=\"what it does (optional)\">\
 <textarea name=\"code\" class=\"code\" rows=\"3\" spellcheck=\"false\" placeholder=\"code to run; {{{{name}}}} fills a variable\"></textarea>\
 <div class=\"actions\"><button class=\"ok\" hx-post=\"/n/{nb}/block\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button></div></div>",
         nb = esc(notebook),

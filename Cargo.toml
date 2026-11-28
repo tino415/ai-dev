@@ -27,6 +27,6 @@ webauthn-rs-proto = "0.6.2"
 
 [dev-dependencies]
 chromiumoxide = "0.9.1"
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", features = ["json", "form"] }
 tempfile = "3.27.0"
 tokio-tungstenite = "0.30.0"

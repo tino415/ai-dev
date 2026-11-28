@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_dev::core::Core;
+use ai_dev::core::{Core, Explanation};
 use ai_dev::model::*;
 use tempfile::TempDir;
 
@@ -39,6 +39,14 @@ async fn bash_session_with_block_limit(
     def.block_timeout_secs = block_timeout_secs;
     core.save_session(def).unwrap();
     core.start_session(name).await.unwrap();
+}
+
+fn explained(why: &str) -> Explanation<'_> {
+    Explanation {
+        name: "a-block",
+        description: "Does a thing.",
+        why,
+    }
 }
 
 async fn wait_for(core: &Core, id: &str, wanted: BlockState) -> Block {
@@ -699,7 +707,7 @@ async fn an_auto_run_proposal_on_a_stopped_session_stays_proposed() {
 
     let block = h
         .core
-        .propose_block("nb", "sh", "echo nope", "agent-a", "why")
+        .propose_block("nb", "sh", "echo nope", "agent-a", &explained("why"))
         .unwrap();
     let waiting = wait_for(&h.core, &block.id, BlockState::Pending).await;
 
@@ -854,7 +862,17 @@ async fn an_agents_block_with_a_why_on_two_lines_keeps_its_output_through_a_load
     bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .propose_block("nb", "sh", "echo kept", "agent-a", "check the\nlogs")
+        .propose_block(
+            "nb",
+            "sh",
+            "echo kept",
+            "agent-a",
+            &Explanation {
+                name: "kept",
+                description: "Prints kept\non two lines.",
+                why: "check the\nlogs",
+            },
+        )
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -1036,4 +1054,97 @@ async fn a_block_that_is_not_finished_or_failed_cannot_be_deleted() {
     h.core.approve_run(&block.id, None, None).unwrap();
     assert!(h.core.delete_block(&block.id).is_err());
     assert_ne!(h.core.block(&block.id).unwrap().state, BlockState::Deleted);
+}
+
+fn saved_bash_session(core: &Arc<Core>, name: &str) {
+    core.save_session(SessionDef::from_preset(
+        name,
+        Preset::Bash,
+        "bash --norc",
+        &[],
+    ))
+    .unwrap();
+}
+
+fn propose_named(core: &Arc<Core>, name: &str, description: &str) -> Result<Block, String> {
+    core.propose_block(
+        "nb",
+        "sh",
+        "ls",
+        "agent-a",
+        &Explanation {
+            name,
+            description,
+            why: "check the logs",
+        },
+    )
+}
+
+#[tokio::test]
+async fn propose_block_refuses_a_missing_bad_or_taken_name_and_a_missing_description() {
+    let h = harness();
+    h.core.create_notebook("nb").unwrap();
+    saved_bash_session(&h.core, "sh");
+    propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
+
+    let errors = [
+        propose_named(&h.core, "", "Lists the pods."),
+        propose_named(&h.core, "Pod Restarts", "Lists the pods."),
+        propose_named(&h.core, "pod-restarts", "Lists the pods."),
+        propose_named(&h.core, "pod-logs", " "),
+    ]
+    .map(|result| result.err().unwrap());
+
+    assert_eq!(
+        errors,
+        [
+            "name is required: a short name for the block, a-z, 0-9, - and _",
+            "block names use a-z, 0-9, - and _, at most 40 characters",
+            "name pod-restarts is taken in this notebook, pick another",
+            "description is required: say what the code does",
+        ]
+    );
+    assert_eq!(h.core.blocks("nb").len(), 1);
+}
+
+#[tokio::test]
+async fn a_name_is_free_again_after_its_block_is_rejected_and_after_it_is_deleted() {
+    let h = harness();
+    h.core.create_notebook("nb").unwrap();
+    bash_session(&h.core, "sh").await;
+    let rejected = propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
+    h.core.reject_block(&rejected.id, None).unwrap();
+    let ran = propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
+    h.core.approve_run(&ran.id, None, None).unwrap();
+    wait_for(&h.core, &ran.id, BlockState::Finished).await;
+
+    h.core.delete_block(&ran.id).unwrap();
+
+    let deleted = h.core.block(&ran.id).unwrap();
+    assert_eq!((deleted.name, deleted.description), (None, None));
+    propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
+}
+
+#[tokio::test]
+async fn a_block_whose_name_changed_in_the_file_becomes_saved() {
+    let h = harness();
+    h.core.create_notebook("nb").unwrap();
+    bash_session(&h.core, "sh").await;
+    let block = propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
+    h.core.approve_run(&block.id, None, None).unwrap();
+    wait_for(&h.core, &block.id, BlockState::Finished).await;
+    let written = std::fs::read_to_string(notebook_file(&h)).unwrap();
+    std::fs::write(
+        notebook_file(&h),
+        written.replace("Name: pod-restarts", "Name: pod-list"),
+    )
+    .unwrap();
+
+    h.core.load_notebook_file_if_changed("nb");
+
+    let loaded = h.core.block(&block.id).unwrap();
+    assert_eq!(
+        (loaded.state, loaded.name.as_deref(), loaded.output),
+        (BlockState::Saved, Some("pod-list"), None)
+    );
 }
