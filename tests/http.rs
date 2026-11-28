@@ -10,6 +10,7 @@ struct Server {
     _dir: TempDir,
     base: String,
     core: Arc<Core>,
+    auth: Arc<Auth>,
     static_token: String,
     client: reqwest::Client,
 }
@@ -24,7 +25,7 @@ async fn server() -> Server {
     std::fs::write(&token_file, &static_token).unwrap();
     let app = ai_dev::app_router(
         Arc::clone(&core),
-        auth,
+        Arc::clone(&auth),
         vec!["127.0.0.1".into(), "localhost".into()],
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -34,6 +35,7 @@ async fn server() -> Server {
         _dir: dir,
         base: format!("http://127.0.0.1:{port}"),
         core,
+        auth,
         static_token,
         client: reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -117,6 +119,34 @@ impl Server {
         session
     }
 
+    fn signed_in_cookie(&self) -> String {
+        let set_cookie = self.auth.open_session();
+        set_cookie.split(';').next().unwrap().to_string()
+    }
+
+    async fn add_my_block(&self, cookie: &str, form: &[(&str, &str)]) -> reqwest::Response {
+        self.client
+            .post(format!("{}/n/nb/block", self.base))
+            .header("cookie", cookie)
+            .header("hx-request", "true")
+            .form(form)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn notebook_page(&self, cookie: &str) -> String {
+        self.client
+            .get(format!("{}/n/nb", self.base))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    }
+
     fn tool_text(reply: &Value) -> Value {
         let text = reply["result"]["content"][0]["text"]
             .as_str()
@@ -180,7 +210,7 @@ async fn without_the_notebook_token_an_agent_cannot_propose_or_read() {
     for (tool, args) in [
         (
             "propose_block",
-            json!({ "token": "bogus", "session": "sh", "code": "ls", "why": "to list" }),
+            json!({ "token": "bogus", "session": "sh", "code": "ls", "name": "files", "description": "Lists the files.", "why": "to list" }),
         ),
         ("read_block", json!({ "token": "bogus", "block_id": "x" })),
         ("list_variables", json!({ "token": "bogus" })),
@@ -241,7 +271,7 @@ async fn joined_agent_proposes_and_reads_through_mcp_and_a_revoked_token_stops_w
         .call_tool(
             Some(&s.static_token),
             "propose_block",
-            json!({ "token": token, "session": "sh", "code": "ls", "why": "to see the files" }),
+            json!({ "token": token, "session": "sh", "code": "ls", "name": "files", "description": "Lists the files.", "why": "to see the files" }),
         )
         .await;
     let view = Server::tool_text(&proposed);
@@ -250,6 +280,19 @@ async fn joined_agent_proposes_and_reads_through_mcp_and_a_revoked_token_stops_w
     assert_eq!(view["output"], Value::Null);
     let block_id = view["block_id"].as_str().unwrap().to_string();
     assert_eq!(s.core.block(&block_id).unwrap().author, "agent-a");
+
+    let (_, read) = s
+        .call_tool(
+            Some(&s.static_token),
+            "read_block",
+            json!({ "token": token, "block_id": block_id }),
+        )
+        .await;
+    let read = Server::tool_text(&read);
+    assert_eq!(
+        (&read["name"], &read["description"]),
+        (&json!("files"), &json!("Lists the files."))
+    );
 
     let token_id = s.core.notebook("nb").unwrap().tokens[0].id.clone();
     s.core.revoke_token("nb", &token_id).unwrap();
@@ -266,6 +309,63 @@ async fn joined_agent_proposes_and_reads_through_mcp_and_a_revoked_token_stops_w
             .unwrap()
             .contains("token")
     );
+}
+
+async fn notebook_with_a_session(s: &Server) {
+    s.core.create_notebook("nb").unwrap();
+    s.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_page() {
+    let s = server().await;
+    notebook_with_a_session(&s).await;
+    let cookie = s.signed_in_cookie();
+
+    let posted = s
+        .add_my_block(
+            &cookie,
+            &[
+                ("session", "sh"),
+                ("code", "df -h /data"),
+                ("name", "data-disk"),
+                ("description", "Free space on the data volume."),
+            ],
+        )
+        .await;
+
+    assert_eq!(posted.status(), 200);
+    let page = s.notebook_page(&cookie).await;
+    assert!(
+        page.contains(
+            "<div class=\"bhead\"><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<div class=\"what\">Free space on the data volume.</div>"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn a_block_of_mine_posted_under_a_taken_name_adds_no_block() {
+    let s = server().await;
+    notebook_with_a_session(&s).await;
+    let cookie = s.signed_in_cookie();
+    let form = [("session", "sh"), ("code", "uptime"), ("name", "load")];
+    s.add_my_block(&cookie, &form).await;
+
+    let refused = s.add_my_block(&cookie, &form).await;
+
+    assert_eq!(refused.status(), 400);
+    assert_eq!(
+        refused.text().await.unwrap(),
+        "name load is taken in this notebook, pick another"
+    );
+    assert_eq!(s.core.blocks("nb").len(), 1);
 }
 
 #[tokio::test]

@@ -125,6 +125,8 @@ pub struct Block {
     pub session: String,
     pub code: String,
     pub author: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
     pub why: Option<String>,
     pub state: BlockState,
     pub proposed_code: Option<String>,
@@ -144,6 +146,8 @@ impl Block {
             session: session.to_string(),
             code: code.to_string(),
             author: author.to_string(),
+            name: None,
+            description: None,
             why: None,
             state: BlockState::Pending,
             proposed_code: None,
@@ -161,8 +165,21 @@ impl Block {
     }
 
     pub fn has_the_text_of(&self, other: &Block) -> bool {
-        (&self.code, &self.session, &self.why, &self.author)
-            == (&other.code, &other.session, &other.why, &other.author)
+        (
+            &self.code,
+            &self.session,
+            &self.name,
+            &self.description,
+            &self.why,
+            &self.author,
+        ) == (
+            &other.code,
+            &other.session,
+            &other.name,
+            &other.description,
+            &other.why,
+            &other.author,
+        )
     }
 }
 

@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::model::*;
-use crate::notebook_file;
+use crate::notebook_file::{self, Labels};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
 
@@ -48,6 +48,12 @@ pub struct Admission {
 pub enum JoinOutcome {
     Pending { approve_link: String },
     Token(String),
+}
+
+pub struct Explanation<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub why: &'a str,
 }
 
 struct State {
@@ -628,7 +634,23 @@ impl Core {
         code: &str,
         author: &str,
     ) -> Result<Block> {
-        self.insert_block(notebook, session, code, author, None)
+        self.insert_block(notebook, session, code, author, Labels::default())
+    }
+
+    pub fn add_my_block(
+        self: &Arc<Self>,
+        notebook: &str,
+        session: &str,
+        code: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<Block> {
+        let labels = Labels {
+            name: unless_blank(name).map(str::to_string),
+            description: unless_blank(description).map(str::to_string),
+            why: None,
+        };
+        self.insert_block(notebook, session, code, HUMAN, labels)
     }
 
     pub fn propose_block(
@@ -637,10 +659,14 @@ impl Core {
         session: &str,
         code: &str,
         agent: &str,
-        why: &str,
+        explanation: &Explanation,
     ) -> Result<Block> {
-        let why = required_why(why)?;
-        self.insert_block(notebook, session, code, agent, Some(why))
+        let labels = Labels {
+            name: Some(required_name(explanation.name)?.to_string()),
+            description: Some(required_description(explanation.description)?),
+            why: Some(required_why(explanation.why)?),
+        };
+        self.insert_block(notebook, session, code, agent, labels)
     }
 
     fn insert_block(
@@ -649,7 +675,7 @@ impl Core {
         session: &str,
         code: &str,
         author: &str,
-        why: Option<String>,
+        labels: Labels,
     ) -> Result<Block> {
         let mut state = self.state();
         let policy = state
@@ -661,13 +687,21 @@ impl Core {
             .ok_or("unknown session")?;
         notebook_mut(&mut state, notebook)?;
         self.file_as_remembered(&mut state, notebook)?;
+        if let Some(name) = &labels.name {
+            check_block_name(name)?;
+            name_free_in(&state, notebook, name)?;
+        }
         let entry = notebook_mut(&mut state, notebook)?;
         let first_use = !entry.sessions.iter().any(|s| s == session);
         if first_use {
             entry.sessions.push(session.to_string());
         }
         let mut block = Block::new(notebook, session, &normalize_newlines(code), author);
-        block.why = why.map(|why| notebook_file::one_line(&why));
+        block.name = labels.name;
+        block.description = labels
+            .description
+            .map(|description| notebook_file::one_line(&description));
+        block.why = labels.why.map(|why| notebook_file::one_line(&why));
         let auto = block.proposed_by_agent() && policy == Policy::Auto;
         if auto {
             block.state = BlockState::Queued;
@@ -823,6 +857,8 @@ impl Core {
         block.code.clear();
         block.output = None;
         block.note = None;
+        block.name = None;
+        block.description = None;
         block.why = None;
         block.proposed_code = None;
         block.read = ReadDecision::Undecided;
@@ -1681,6 +1717,8 @@ fn load_blocks(state: &mut State, notebook: &str, saved: Vec<notebook_file::Save
             Some(held) if matches!(held.state, BlockState::Queued | BlockState::Running) => Block {
                 code: from_file.code,
                 session: from_file.session,
+                name: from_file.name,
+                description: from_file.description,
                 why: from_file.why,
                 author: from_file.author,
                 ..held
@@ -1695,16 +1733,54 @@ fn load_blocks(state: &mut State, notebook: &str, saved: Vec<notebook_file::Save
 fn saved_block(notebook: &str, saved: notebook_file::SavedBlock) -> Block {
     let mut block = Block::new(notebook, &saved.session, &saved.code, &saved.author);
     block.id = saved.id;
+    block.name = saved.name;
+    block.description = saved.description;
     block.why = saved.why;
     block.state = BlockState::Saved;
     block
 }
 
-fn required_why(why: &str) -> Result<String> {
-    match why.trim() {
-        "" => Err("why is required: say what you want to learn and why".into()),
-        why => Ok(why.to_string()),
+fn name_free_in(state: &State, notebook: &str, name: &str) -> Result<()> {
+    let taken = state.blocks.iter().any(|block| {
+        block.notebook == notebook
+            && !block.state.is_dropped()
+            && block.name.as_deref() == Some(name)
+    });
+    if taken {
+        return Err(format!(
+            "name {name} is taken in this notebook, pick another"
+        ));
     }
+    Ok(())
+}
+
+fn required_name(name: &str) -> Result<&str> {
+    unless_blank(name).ok_or_else(|| {
+        "name is required: a short name for the block, a-z, 0-9, - and _".to_string()
+    })
+}
+
+fn check_block_name(name: &str) -> Result<()> {
+    if !valid_name(name) {
+        return Err("block names use a-z, 0-9, - and _, at most 40 characters".into());
+    }
+    Ok(())
+}
+
+fn required_description(description: &str) -> Result<String> {
+    unless_blank(description)
+        .map(str::to_string)
+        .ok_or_else(|| "description is required: say what the code does".to_string())
+}
+
+fn required_why(why: &str) -> Result<String> {
+    unless_blank(why)
+        .map(str::to_string)
+        .ok_or_else(|| "why is required: say what you want to learn and why".to_string())
+}
+
+fn unless_blank(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|text| !text.is_empty())
 }
 
 fn keep_the_latest_token_per_agent(notebook: &mut Notebook) {

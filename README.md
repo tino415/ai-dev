@@ -37,7 +37,9 @@ Until the file exists the endpoint refuses every call. Tools: `join_notebook`,
 An agent calls `join_notebook` and gets a link; after you admit it in the notebook page, calling
 `join_notebook` again returns a notebook token that every other tool takes. Tokens last until revoked;
 an agent that joins again under the same name replaces its earlier token.
-`propose_block` and `propose_session` take a `why`, which the notebook page shows above the proposal.
+`propose_block` takes a `name`, a `description` and a `why`, and `propose_session` a `why`. The notebook
+page shows them on the proposal. A block's name is used once per notebook, and a rejected or deleted block
+gives it back.
 In a session whose read policy is ask, "Run and let read" on a proposed block runs it and lets the
 agent read the output when the block ends; "Ask me before the agent reads" takes that back while it runs.
 
@@ -67,10 +69,12 @@ for `icon-maskable.svg` to `icon-maskable-512.png`).
 from git: ai-dev compares it with the text it last read or wrote when the notebook page opens and before every
 write. A press (Run, Run again, Start and run, a new block, Reject, Delete) that finds it changed loads it and
 does nothing else: `<name>.md changed on disk. It was loaded again and nothing ran.` Blocks are matched by id
-and follow the file's order; a block whose code, session and why did not change keeps its state and output,
-one whose text changed becomes saved, one the file no longer has leaves the page, and a queued or running
-block keeps running. A file with a block that has no id, an id used twice, an id another notebook holds, or
-an id with more than letters, digits, `-` and `_` is not loaded, nor is a file that went missing: the notebook
+and follow the file's order. A block's name, description and why are the `Name:`, `Description:` and `Why:`
+lines directly above it. A block whose code, session, name, description and why did not change keeps its state
+and output, one whose text changed becomes saved, one the file no longer has leaves the page, and a queued or
+running block keeps running. A file with a block that has no id, an id used twice, an id another notebook
+holds, an id with more than letters, digits, `-` and `_`, a name used twice, or a name that is not a-z, 0-9,
+`-` and `_` within 40 characters is not loaded, nor is a file that went missing: the notebook
 keeps its blocks and ai-dev does not write that file until it is fixed. Creating a notebook whose file exists
 loads that file.
 

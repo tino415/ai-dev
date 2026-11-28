@@ -53,6 +53,11 @@ table.vars td:nth-child(3) { text-align: right; }
 .s-bad { background: var(--warn-bg); color: var(--bad); }
 .s-draft { background: var(--code); color: var(--muted); }
 .why { padding: 8px 12px 0; font-size: 13px; color: var(--muted); }
+.bname { font: 600 14px ui-monospace, monospace; }
+.bname::after { content: "·"; margin-left: 8px; color: var(--muted); font-weight: 400; }
+.what { padding: 8px 12px 0; font-size: 14px; }
+.bhead input[name=name] { flex: 1; min-width: 8rem; max-width: 16rem; font-family: ui-monospace, monospace; }
+input.describe { display: block; width: calc(100% - 24px); margin: 8px 12px 0; }
 pre { margin: 8px 12px; padding: 10px; background: var(--code); border-radius: 6px; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 pre .var { color: var(--agent); font-weight: 600; }
 pre.out { background: transparent; border: 1px dashed var(--line); }

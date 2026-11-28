@@ -366,6 +366,10 @@ async fn render_events(
 struct AddBlockForm {
     session: String,
     code: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
 }
 
 async fn add_block(
@@ -379,7 +383,13 @@ async fn add_block(
     }
     let block = app
         .core
-        .add_block(&name, &form.session, &form.code, HUMAN)
+        .add_my_block(
+            &name,
+            &form.session,
+            &form.code,
+            &form.name,
+            &form.description,
+        )
         .map_err(bad)?;
     app.core.approve_run(&block.id, None, None).map_err(bad)?;
     Ok(answer(&app, &headers, &name, Part::Composer).await)

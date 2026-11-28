@@ -356,6 +356,12 @@ async fn assert_never_reloaded(ui: &Ui) {
     assert!(same, "the page reloaded");
 }
 
+struct Explained<'a> {
+    name: &'a str,
+    description: &'a str,
+    why: &'a str,
+}
+
 #[derive(Clone)]
 struct Agent {
     client: reqwest::Client,
@@ -429,10 +435,32 @@ impl Agent {
     }
 
     async fn propose(&self, token: &str, code: &str, why: &str) -> String {
+        let name = format!("step-{}", ai_dev::model::short_id());
+        let explained = Explained {
+            name: &name,
+            description: "Runs one step of the test.",
+            why,
+        };
+        self.propose_explained(token, code, &explained).await
+    }
+
+    async fn propose_explained(
+        &self,
+        token: &str,
+        code: &str,
+        explained: &Explained<'_>,
+    ) -> String {
         let proposed = self
             .call(
                 "propose_block",
-                json!({ "token": token, "session": "sh", "code": code, "why": why }),
+                json!({
+                    "token": token,
+                    "session": "sh",
+                    "code": code,
+                    "name": explained.name,
+                    "description": explained.description,
+                    "why": explained.why,
+                }),
             )
             .await;
         proposed["block_id"]
@@ -1095,10 +1123,14 @@ async fn screenshots_of_a_block_waiting_at_a_full_screen_prompt() {
     open_live_notebook(&ui, &server, "nb").await;
     let token = agent.join(&ui, "nb", "agent-a").await;
     let id = agent
-        .propose(
+        .propose_explained(
             &token,
             r#"echo initializing; printf '\033[?1049h\033[5;10H┌───────────────────────────────┐\033[6;10H│ Please enter the passphrase   │\033[7;10H│ Passphrase: ________________  │\033[8;10H│      <OK>         <Cancel>    │\033[9;10H└───────────────────────────────┘'; read -rs answer; printf '\033[?1049l'"#,
-            "decrypts the state",
+            &Explained {
+                name: "decrypt-state",
+                description: "Asks for the passphrase in a full-screen dialog, then decrypts.",
+                why: "decrypts the state",
+            },
         )
         .await;
     let block = format!("#b-{id}");
@@ -1124,10 +1156,14 @@ async fn screenshots_of_an_agent_block_run_and_let_read() {
     open_live_notebook(&ui, &server, "nb").await;
     let token = agent.join(&ui, "nb", "agent-a").await;
     let id = agent
-        .propose(
+        .propose_explained(
             &token,
             "echo checking-the-disk; sleep 3; echo disk-$((40 + 2))-percent-full",
-            "to see how full the disk is",
+            &Explained {
+                name: "disk-usage",
+                description: "Prints how full the disk is.",
+                why: "to see how full the disk is",
+            },
         )
         .await;
     let block = format!("#b-{id}");

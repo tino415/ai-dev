@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::core::{Admission, Core, JoinOutcome};
+use crate::core::{Admission, Core, Explanation, JoinOutcome};
 use crate::model::*;
 
 const PAGE_CHARS: usize = 20_000;
@@ -73,6 +73,10 @@ struct ProposeBlockArgs {
     session: String,
     /// Code to type into the session; use {{name}} for variables from list_variables
     code: String,
+    /// Short name of this block, used once in the notebook; a-z, 0-9, - and _, at most 40 characters, for example pod-restarts
+    name: String,
+    /// What the code does, one sentence in plain words
+    description: String,
     /// What you want to learn from this block and why, one sentence the owner reads before running it
     why: String,
 }
@@ -184,7 +188,11 @@ impl Mcp {
                 &args.session,
                 &args.code,
                 &admission.agent,
-                &args.why,
+                &Explanation {
+                    name: &args.name,
+                    description: &args.description,
+                    why: &args.why,
+                },
             )?;
             Ok(self.block_view(&block, 1))
         }))
@@ -215,6 +223,8 @@ impl Mcp {
             "link": self.core.block_link(block),
             "session": block.session,
             "state": block.state,
+            "name": block.name,
+            "description": block.description,
             "why": block.why,
             "code": block.code,
         });
