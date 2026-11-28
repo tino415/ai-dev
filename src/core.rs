@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::model::*;
-use crate::notebook_file;
+use crate::notebook_file::{self, Labels};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
 
@@ -54,13 +54,6 @@ pub struct Explanation<'a> {
     pub name: &'a str,
     pub description: &'a str,
     pub why: &'a str,
-}
-
-#[derive(Default)]
-struct Labels {
-    name: Option<String>,
-    description: Option<String>,
-    why: Option<String>,
 }
 
 struct State {
@@ -653,7 +646,7 @@ impl Core {
         description: &str,
     ) -> Result<Block> {
         let labels = Labels {
-            name: unless_blank(name).map(checked_name).transpose()?,
+            name: unless_blank(name).map(str::to_string),
             description: unless_blank(description).map(str::to_string),
             why: None,
         };
@@ -669,7 +662,7 @@ impl Core {
         explanation: &Explanation,
     ) -> Result<Block> {
         let labels = Labels {
-            name: Some(checked_name(required_name(explanation.name)?)?),
+            name: Some(required_name(explanation.name)?.to_string()),
             description: Some(required_description(explanation.description)?),
             why: Some(required_why(explanation.why)?),
         };
@@ -695,6 +688,7 @@ impl Core {
         notebook_mut(&mut state, notebook)?;
         self.file_as_remembered(&mut state, notebook)?;
         if let Some(name) = &labels.name {
+            check_block_name(name)?;
             name_free_in(&state, notebook, name)?;
         }
         let entry = notebook_mut(&mut state, notebook)?;
@@ -1766,11 +1760,11 @@ fn required_name(name: &str) -> Result<&str> {
     })
 }
 
-fn checked_name(name: &str) -> Result<String> {
+fn check_block_name(name: &str) -> Result<()> {
     if !valid_name(name) {
         return Err("block names use a-z, 0-9, - and _, at most 40 characters".into());
     }
-    Ok(name.to_string())
+    Ok(())
 }
 
 fn required_description(description: &str) -> Result<String> {

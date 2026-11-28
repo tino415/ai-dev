@@ -1148,3 +1148,27 @@ async fn a_block_whose_name_changed_in_the_file_becomes_saved() {
         (BlockState::Saved, Some("pod-list"), None)
     );
 }
+
+#[tokio::test]
+async fn a_bad_name_pressed_after_the_file_changed_loads_the_file_first() {
+    let h = harness();
+    h.core.create_notebook("nb").unwrap();
+    saved_bash_session(&h.core, "sh");
+    std::fs::write(
+        notebook_file(&h),
+        "# nb\n\n```sh session=sh author=human id=added\nls\n```\n",
+    )
+    .unwrap();
+
+    let error = h
+        .core
+        .add_my_block("nb", "sh", "uptime", "My Block", "")
+        .err()
+        .unwrap();
+
+    assert_eq!(
+        error,
+        "nb.md changed on disk. It was loaded again and nothing ran."
+    );
+    assert_eq!(h.core.blocks("nb")[0].id, "added");
+}

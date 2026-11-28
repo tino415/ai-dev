@@ -106,10 +106,10 @@ fn check_ids(blocks: &[SavedBlock]) -> Result<(), FileError> {
 }
 
 #[derive(Default)]
-struct Labels {
-    name: Option<String>,
-    description: Option<String>,
-    why: Option<String>,
+pub struct Labels {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub why: Option<String>,
 }
 
 impl Labels {
