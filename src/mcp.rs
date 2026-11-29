@@ -44,9 +44,9 @@ struct JoinArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct TokenArgs {
-    /// The notebook token from join_notebook
-    token: String,
+struct VariablesArgs {
+    /// The notebook token from join_notebook; leave it out for one-off blocks
+    token: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -89,6 +89,40 @@ struct ReadBlockArgs {
     block_id: String,
     /// Output page, from 1
     page: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProposeOneOffArgs {
+    /// Your name, shown on the block; a-z, 0-9, - and _
+    agent: String,
+    /// A saved session from list_sessions
+    session: String,
+    /// Code to type into the session; use {{name}} for variables from list_variables
+    code: String,
+    /// Short name of this block, used once among the kept one-off blocks; a-z, 0-9, - and _, at most 40 characters
+    name: String,
+    /// What the code does, one sentence in plain words
+    description: String,
+    /// What you want to learn from this block and why, one sentence the owner reads before running it
+    why: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadOneOffArgs {
+    /// The name given to propose_one_off_block
+    name: String,
+    /// Output page, from 1
+    page: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RerunOneOffArgs {
+    /// Your name, shown on the ask; a-z, 0-9, - and _
+    agent: String,
+    /// The name of a kept one-off block that has run
+    name: String,
+    /// Why it should run again, one sentence the owner reads before running it
+    why: String,
 }
 
 #[tool_router]
@@ -138,11 +172,15 @@ impl Mcp {
     #[tool(
         description = "List variables usable as {{name}} in blocks. Secret values are never shown; the tool fills them in when the block runs."
     )]
-    async fn list_variables(&self, Parameters(args): Parameters<TokenArgs>) -> String {
-        reply(self.admit(&args.token).map(|admission| {
-            let variables: Vec<Value> = self
-                .core
-                .notebook_variables(&admission.notebook)
+    async fn list_variables(&self, Parameters(args): Parameters<VariablesArgs>) -> String {
+        let set = match args.token {
+            Some(token) => self
+                .admit(&token)
+                .map(|admission| self.core.notebook_variables(&admission.notebook)),
+            None => Ok(self.core.one_off_variables()),
+        };
+        reply(set.map(|set| {
+            let variables: Vec<Value> = set
                 .into_iter()
                 .map(|(name, variable)| {
                     if variable.secret {
@@ -206,11 +244,63 @@ impl Mcp {
             let block = self
                 .core
                 .block(&args.block_id)
-                .filter(|block| block.notebook == admission.notebook)
+                .filter(|block| block.is_in(&admission.notebook))
                 .ok_or("unknown block in this notebook")?;
             Ok(self.block_view(&block, args.page.unwrap_or(1)))
         }))
     }
+
+    #[tool(
+        description = "Propose a one-off block, outside any notebook, with no join. It runs in a saved session from list_sessions only after the owner clicks Run (or the session's run policy is auto). Only the last 100 one-off blocks are kept. Returns a link; tell the owner in your chat you are waiting, then end your turn."
+    )]
+    async fn propose_one_off_block(
+        &self,
+        Parameters(args): Parameters<ProposeOneOffArgs>,
+    ) -> String {
+        reply(
+            self.core
+                .propose_one_off_block(
+                    &args.session,
+                    &args.code,
+                    &args.agent,
+                    &Explanation {
+                        name: &args.name,
+                        description: &args.description,
+                        why: &args.why,
+                    },
+                )
+                .map(|block| self.block_view(&block, 1)),
+        )
+    }
+
+    #[tool(
+        description = "Read a kept one-off block by its name. Output is returned only after the owner released it; large output comes in pages."
+    )]
+    async fn read_one_off_block(&self, Parameters(args): Parameters<ReadOneOffArgs>) -> String {
+        reply(Ok(match self.core.agents_one_off_block_named(&args.name) {
+            Some(block) => self.block_view(&block, args.page.unwrap_or(1)),
+            None => removed(&args.name),
+        }))
+    }
+
+    #[tool(
+        description = "Ask the owner to run a kept one-off block again, by its name, instead of proposing a twin. The ask shows above the block with your why; read it again with read_one_off_block after the owner says it ran."
+    )]
+    async fn rerun_one_off_block(&self, Parameters(args): Parameters<RerunOneOffArgs>) -> String {
+        reply(
+            self.core
+                .ask_to_rerun_one_off(&args.name, &args.agent, &args.why)
+                .map(|block| self.block_view(&block, 1)),
+        )
+    }
+}
+
+fn removed(name: &str) -> Value {
+    json!({
+        "name": name,
+        "state": "removed",
+        "output": format!("the owner removed this block, or it dropped as the oldest of the last {ONE_OFF_KEPT}"),
+    })
 }
 
 impl Mcp {
@@ -230,6 +320,9 @@ impl Mcp {
         });
         if let Some(original) = &block.proposed_code {
             view["edited_by_owner_from"] = json!(original);
+        }
+        if let Some(ask) = &block.rerun_ask {
+            view["asked_to_run_again"] = json!({ "by": ask.by, "why": ask.why });
         }
         if let Some(note) = &block.note {
             view["note"] = json!(note);

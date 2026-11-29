@@ -1172,3 +1172,363 @@ async fn a_bad_name_pressed_after_the_file_changed_loads_the_file_first() {
     );
     assert_eq!(h.core.blocks("nb")[0].id, "added");
 }
+
+// one-off blocks
+
+fn propose_one_off(core: &Arc<Core>, name: &str, code: &str) -> Result<Block, String> {
+    core.propose_one_off_block(
+        "sh",
+        code,
+        "agent-a",
+        &Explanation {
+            name,
+            description: "Does a thing.",
+            why: "to learn a thing",
+        },
+    )
+}
+
+fn propose_one_offs(core: &Arc<Core>, names: std::ops::Range<usize>) {
+    for n in names {
+        propose_one_off(core, &format!("filler-{n}"), "true").unwrap();
+    }
+}
+
+fn one_off_ids(core: &Core) -> Vec<String> {
+    core.one_off_blocks_oldest_first()
+        .into_iter()
+        .map(|block| block.id)
+        .collect()
+}
+
+async fn one_off_that_ran(core: &Arc<Core>, name: &str, code: &str) -> Block {
+    let block = propose_one_off(core, name, code).unwrap();
+    core.approve_run(&block.id, None, None).unwrap();
+    wait_for(core, &block.id, BlockState::Finished).await;
+    core.decide_read(&block.id, ReadDecision::Released).unwrap();
+    core.block(&block.id).unwrap()
+}
+
+#[tokio::test]
+async fn the_101st_one_off_block_drops_the_oldest_even_when_it_is_proposed() {
+    let h = harness();
+    saved_bash_session(&h.core, "sh");
+    let oldest = propose_one_off(&h.core, "oldest", "true").unwrap();
+    propose_one_offs(&h.core, 1..100);
+    assert_eq!(one_off_ids(&h.core).len(), ONE_OFF_KEPT);
+
+    let newest = propose_one_off(&h.core, "newest", "true").unwrap();
+
+    let kept = one_off_ids(&h.core);
+    assert_eq!(kept.len(), ONE_OFF_KEPT);
+    assert!(h.core.block(&oldest.id).is_none());
+    assert_eq!(kept.last(), Some(&newest.id));
+}
+
+#[tokio::test]
+async fn a_running_one_off_block_that_drops_leaves_the_page_and_its_session_finishes_the_command() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let finished = h.dir.path().join("finished");
+    let running = h
+        .core
+        .add_my_one_off_block(
+            "sh",
+            &format!("sleep 2; touch {}", finished.display()),
+            "",
+            "",
+        )
+        .unwrap();
+    h.core.approve_run(&running.id, None, None).unwrap();
+    wait_for(&h.core, &running.id, BlockState::Running).await;
+
+    propose_one_offs(&h.core, 0..100);
+
+    assert!(h.core.block(&running.id).is_none());
+    for _ in 0..100 {
+        if finished.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(finished.exists(), "the session never finished the command");
+    assert!(h.core.block(&running.id).is_none());
+}
+
+#[tokio::test]
+async fn a_one_off_name_proposed_twice_fails_until_its_first_block_drops() {
+    let h = harness();
+    saved_bash_session(&h.core, "sh");
+    propose_one_off(&h.core, "disk", "df -h").unwrap();
+    propose_one_offs(&h.core, 1..100);
+
+    let taken = propose_one_off(&h.core, "disk", "df -h").err().unwrap();
+    propose_one_offs(&h.core, 100..101);
+    let free = propose_one_off(&h.core, "disk", "df -h");
+
+    assert_eq!(
+        taken,
+        "name disk is taken by a kept one-off block; pick another, or ask to rerun that one"
+    );
+    assert_eq!(free.unwrap().name.as_deref(), Some("disk"));
+}
+
+#[tokio::test]
+async fn a_one_off_name_i_use_is_refused_to_an_agent_with_no_hint_to_rerun_it() {
+    let h = harness();
+    saved_bash_session(&h.core, "sh");
+    h.core
+        .add_my_one_off_block("sh", "df -h", "disk", "")
+        .unwrap();
+
+    let taken = propose_one_off(&h.core, "disk", "df -h").err().unwrap();
+
+    assert_eq!(
+        taken,
+        "name disk is taken by a kept one-off block; pick another"
+    );
+}
+
+#[tokio::test]
+async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let mut def = h.core.session("sh").unwrap();
+    def.run_policy = Policy::Auto;
+    h.core.save_session(def).unwrap();
+    let asked = propose_one_off(&h.core, "disk", "echo first-run").unwrap();
+    wait_for(&h.core, &asked.id, BlockState::Finished).await;
+    let busy = h
+        .core
+        .add_my_one_off_block("sh", "sleep 30", "", "")
+        .unwrap();
+    h.core.approve_run(&busy.id, None, None).unwrap();
+    wait_for(&h.core, &busy.id, BlockState::Running).await;
+    h.core
+        .ask_to_rerun_one_off("disk", "agent-a", "to see if it changed")
+        .unwrap();
+    wait_for(&h.core, &asked.id, BlockState::Queued).await;
+
+    let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
+
+    let loaded = reopened.block(&asked.id).unwrap();
+    assert_eq!(
+        (loaded.state, loaded.rerun_ask.is_none()),
+        (BlockState::Finished, true)
+    );
+    assert_eq!(loaded.output.unwrap().trim(), "first-run");
+}
+
+#[tokio::test]
+async fn a_one_off_block_in_an_unknown_session_is_refused() {
+    let h = harness();
+
+    let error = propose_one_off(&h.core, "disk", "df -h").err().unwrap();
+
+    assert_eq!(error, "unknown session; pick one from list_sessions");
+    assert!(h.core.one_off_blocks_oldest_first().is_empty());
+}
+
+#[tokio::test]
+async fn a_rerun_ask_moves_the_block_to_the_top_and_waits_for_the_run_click() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let asked = one_off_that_ran(&h.core, "disk", "echo first-run").await;
+    let newer = propose_one_off(&h.core, "load", "uptime").unwrap();
+
+    let waiting = h
+        .core
+        .ask_to_rerun_one_off("disk", "agent-b", "to see if it changed")
+        .unwrap();
+
+    assert_eq!(one_off_ids(&h.core), [newer.id, asked.id.clone()]);
+    assert_eq!(
+        (waiting.state, waiting.output, waiting.read),
+        (BlockState::Pending, None, ReadDecision::Undecided)
+    );
+    let ask = waiting.rerun_ask.unwrap();
+    assert_eq!(
+        (ask.by.as_str(), ask.why.as_str()),
+        ("agent-b", "to see if it changed")
+    );
+    assert_eq!(ask.last_run.output.unwrap().trim(), "first-run");
+}
+
+#[tokio::test]
+async fn reject_on_a_rerun_ask_leaves_the_block_ran_with_its_earlier_output() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let ran = one_off_that_ran(&h.core, "disk", "echo first-run").await;
+    h.core
+        .ask_to_rerun_one_off("disk", "agent-a", "to see if it changed")
+        .unwrap();
+
+    h.core.reject_block(&ran.id, None).unwrap();
+
+    let kept = h.core.block(&ran.id).unwrap();
+    assert_eq!(
+        (kept.state, kept.read, kept.rerun_ask.is_none()),
+        (BlockState::Finished, ReadDecision::Released, true)
+    );
+    assert_eq!(kept.output.unwrap().trim(), "first-run");
+}
+
+#[tokio::test]
+async fn a_rerun_ask_run_by_the_owner_ends_with_new_output_for_a_new_release() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let marker = h.dir.path().join("runs");
+    let code = format!("echo x >> {0}; wc -l < {0}", marker.display());
+    let ran = one_off_that_ran(&h.core, "count", &code).await;
+    h.core
+        .ask_to_rerun_one_off("count", "agent-a", "to count again")
+        .unwrap();
+
+    h.core.approve_run(&ran.id, None, None).unwrap();
+    let again = wait_for(&h.core, &ran.id, BlockState::Finished).await;
+
+    assert_eq!(again.output.unwrap().trim(), "2");
+    assert_eq!(
+        (again.read, again.rerun_ask.is_none()),
+        (ReadDecision::Undecided, true)
+    );
+}
+
+#[tokio::test]
+async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_i_wrote() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    propose_one_off(&h.core, "waiting", "true").unwrap();
+    let mine = h
+        .core
+        .add_my_one_off_block("sh", "true", "mine", "")
+        .unwrap();
+    h.core.approve_run(&mine.id, None, None).unwrap();
+    wait_for(&h.core, &mine.id, BlockState::Finished).await;
+    let running = propose_one_off(&h.core, "running", "sleep 5").unwrap();
+    h.core.approve_run(&running.id, None, None).unwrap();
+    wait_for(&h.core, &running.id, BlockState::Running).await;
+
+    let errors = ["waiting", "running", "mine", "gone"].map(|name| {
+        h.core
+            .ask_to_rerun_one_off(name, "agent-a", "to run it again")
+            .err()
+            .unwrap()
+    });
+
+    assert_eq!(
+        errors,
+        [
+            "the block already waits for the owner to run it".to_string(),
+            "the block is running; read it once it ends".to_string(),
+            "no kept one-off block is named mine: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
+            "no kept one-off block is named gone: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn reject_and_delete_take_a_one_off_block_off_the_page_at_once() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let rejected = propose_one_off(&h.core, "rejected", "true").unwrap();
+    let deleted = one_off_that_ran(&h.core, "deleted", "true").await;
+
+    h.core.reject_block(&rejected.id, None).unwrap();
+    h.core.delete_block(&deleted.id).unwrap();
+
+    assert!(h.core.one_off_blocks_oldest_first().is_empty());
+    propose_one_off(&h.core, "rejected", "true").unwrap();
+    propose_one_off(&h.core, "deleted", "true").unwrap();
+}
+
+#[tokio::test]
+async fn my_run_again_moves_a_one_off_block_to_the_top() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let older = h
+        .core
+        .add_my_one_off_block("sh", "echo older", "", "")
+        .unwrap();
+    h.core.approve_run(&older.id, None, None).unwrap();
+    wait_for(&h.core, &older.id, BlockState::Finished).await;
+    let newer = h
+        .core
+        .add_my_one_off_block("sh", "echo newer", "", "")
+        .unwrap();
+
+    h.core.rerun_block(&older.id).unwrap();
+
+    assert_eq!(one_off_ids(&h.core), [newer.id, older.id]);
+}
+
+#[tokio::test]
+async fn the_101st_one_off_block_survives_a_restart_with_its_output_in_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    propose_one_offs(&h.core, 0..100);
+    let newest = one_off_that_ran(&h.core, "newest", "echo kept-output").await;
+
+    let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
+
+    assert_eq!(reopened.one_off_blocks_oldest_first().len(), ONE_OFF_KEPT);
+    let loaded = reopened.block(&newest.id).unwrap();
+    assert_eq!(
+        (loaded.state, loaded.read, loaded.name.as_deref()),
+        (BlockState::Finished, ReadDecision::Released, Some("newest"))
+    );
+    assert_eq!(loaded.output.unwrap().trim(), "kept-output");
+    let mode = std::fs::metadata(h.dir.path().join("one-off.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn a_one_off_block_running_at_a_restart_loads_failed_and_a_proposed_one_stays_proposed() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let proposed = propose_one_off(&h.core, "proposed", "true").unwrap();
+    let running = h
+        .core
+        .add_my_one_off_block("sh", "sleep 30", "", "")
+        .unwrap();
+    h.core.approve_run(&running.id, None, None).unwrap();
+    wait_for(&h.core, &running.id, BlockState::Running).await;
+
+    let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
+
+    let failed = reopened.block(&running.id).unwrap();
+    assert_eq!(
+        (failed.state, failed.output.as_deref()),
+        (BlockState::Failed, Some("ai-dev stopped while it ran"))
+    );
+    assert_eq!(
+        reopened.block(&proposed.id).unwrap().state,
+        BlockState::Pending
+    );
+}
+
+#[tokio::test]
+async fn a_secret_is_masked_in_the_one_off_file() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    h.core.create_profile("ops").unwrap();
+    h.core
+        .set_variable(
+            ai_dev::core::VariableScope::Profile("ops".into()),
+            "token",
+            "s3cr3t-value",
+            true,
+        )
+        .unwrap();
+    h.core.set_one_off_profile(Some("ops".into())).unwrap();
+
+    one_off_that_ran(&h.core, "token", "echo {{token}}").await;
+
+    let file = std::fs::read_to_string(h.dir.path().join("one-off.json")).unwrap();
+    assert!(file.contains("echo {{token}}"), "{file}");
+    assert!(!file.contains("s3cr3t-value"), "{file}");
+}

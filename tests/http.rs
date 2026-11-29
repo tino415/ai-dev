@@ -13,12 +13,22 @@ struct Server {
     auth: Arc<Auth>,
     static_token: String,
     client: reqwest::Client,
+    socket: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("tmux")
+            .args(["-L", &self.socket, "kill-server"])
+            .output();
+    }
 }
 
 async fn server() -> Server {
     let dir = tempfile::tempdir().unwrap();
     let origin = "http://localhost:7471";
-    let core = Core::open(dir.path(), origin, &format!("aidev-test-{}", short_id())).unwrap();
+    let socket = format!("aidev-test-{}", short_id());
+    let core = Core::open(dir.path(), origin, &socket).unwrap();
     let token_file = dir.path().join("agent_token");
     let auth = Arc::new(Auth::new(dir.path(), origin, &token_file).unwrap());
     let static_token = "test-agent-token".to_string();
@@ -41,6 +51,7 @@ async fn server() -> Server {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap(),
+        socket,
     }
 }
 
@@ -172,6 +183,10 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/proposals/x/start",
         "/sessions/x/start",
         "/n/x/tokens/y/revoke",
+        "/one-off/block",
+        "/one-off/profile",
+        "/one-off/sessions/x/start",
+        "/one-off/sessions/x/stop",
     ] {
         let response = s
             .client
@@ -197,6 +212,181 @@ async fn an_mcp_call_without_the_static_token_is_refused() {
     assert_eq!(status, 401);
     let (status, _) = s.call_tool(Some("wrong"), "list_sessions", json!({})).await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn a_call_to_the_one_off_tools_without_the_static_token_is_refused() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+
+    for (tool, args) in one_off_calls() {
+        for bearer in [None, Some("wrong")] {
+            let (status, _) = s.call_tool(bearer, tool, args.clone()).await;
+            assert_eq!(status, 401, "{tool} with {bearer:?}");
+        }
+    }
+    assert!(s.core.one_off_blocks_oldest_first().is_empty());
+}
+
+fn one_off_calls() -> [(&'static str, Value); 3] {
+    [
+        (
+            "propose_one_off_block",
+            json!({ "agent": "agent-a", "session": "sh", "code": "echo load-$((40 + 2))", "name": "load", "description": "Prints the load.", "why": "to see the load" }),
+        ),
+        ("read_one_off_block", json!({ "name": "load" })),
+        (
+            "rerun_one_off_block",
+            json!({ "agent": "agent-a", "name": "load", "why": "to see it again" }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn read_one_off_block_returns_the_output_only_after_let_agent_read() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset(
+            "sh",
+            Preset::Bash,
+            "bash --norc",
+            &[],
+        ))
+        .unwrap();
+    s.core.start_session("sh").await.unwrap();
+    let [propose, read, _] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+            .await
+            .1,
+    );
+    let id = proposed["block_id"].as_str().unwrap().to_string();
+    assert_eq!(proposed["state"], "pending");
+    assert!(
+        proposed["link"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("/one-off#b-{id}")),
+        "{proposed}"
+    );
+
+    s.core.approve_run(&id, None, None).unwrap();
+    for _ in 0..100 {
+        if s.core.block(&id).unwrap().state == BlockState::Finished {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let held = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), read.0, read.1.clone())
+            .await
+            .1,
+    );
+    s.core.decide_read(&id, ReadDecision::Released).unwrap();
+    let released = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
+
+    assert_eq!(
+        (&held["state"], &held["output"]),
+        (
+            &json!("finished"),
+            &json!("finished, waiting for the owner to release the output")
+        )
+    );
+    assert_eq!(
+        released["output"]["text"].as_str().unwrap().trim(),
+        "load-42"
+    );
+}
+
+#[tokio::test]
+async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    s.core
+        .add_my_one_off_block("sh", "psql postgres://admin:pw@db", "load", "")
+        .unwrap();
+    let [_, read, _] = one_off_calls();
+
+    let reply = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
+
+    assert_eq!(reply["state"], "removed", "{reply}");
+    assert!(!reply.to_string().contains("admin:pw"), "{reply}");
+}
+
+#[tokio::test]
+async fn a_second_reject_of_a_one_off_block_answers_its_empty_place() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    let [propose, _, _] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+            .await
+            .1,
+    );
+    let id = proposed["block_id"].as_str().unwrap();
+    let cookie = s.signed_in_cookie();
+    let reject = || {
+        s.client
+            .post(format!("{}/b/{id}/reject", s.base))
+            .header("cookie", &cookie)
+            .header("hx-request", "true")
+            .form(&[("note", "")])
+            .send()
+    };
+
+    let first = reject().await.unwrap();
+    let second = reject().await.unwrap();
+
+    assert_eq!(
+        (first.status().as_u16(), second.status().as_u16()),
+        (200, 200)
+    );
+    assert_eq!(
+        second.text().await.unwrap(),
+        format!(
+            "<div id=\"b-{id}\" data-guard data-v=\"{}\" sse-swap=\"b-{id}\" hx-target=\"this\" hx-swap=\"outerHTML\" hidden></div>",
+            s.core.changes_so_far()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    let [propose, read, rerun] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+            .await
+            .1,
+    );
+    s.core
+        .reject_block(proposed["block_id"].as_str().unwrap(), None)
+        .unwrap();
+
+    let removed = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
+    let refused = Server::tool_text(&s.call_tool(Some(&s.static_token), rerun.0, rerun.1).await.1);
+
+    assert_eq!(
+        removed,
+        json!({
+            "name": "load",
+            "state": "removed",
+            "output": "the owner removed this block, or it dropped as the oldest of the last 100",
+        })
+    );
+    assert_eq!(
+        refused["error"],
+        "no kept one-off block is named load: the owner removed it, or it dropped as the oldest of the last 100"
+    );
 }
 
 #[tokio::test]

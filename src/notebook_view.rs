@@ -9,6 +9,7 @@ pub enum Part {
     Agents,
     Proposals,
     Composer,
+    Kept,
 }
 
 pub async fn layout(core: &Core, notebook: &str) -> String {
@@ -45,19 +46,17 @@ pub fn subtitle(core: &Core, notebook: &str) -> String {
 pub async fn render(core: &Core, notebook: &str, part: Part) -> String {
     let version = core.changes_so_far();
     match part {
-        Part::Block(id) => core
-            .block(&id)
-            .map(|block| block_view(version, core, &block))
-            .unwrap_or_default(),
+        Part::Block(id) => block_or_gone(version, core, &id),
         Part::Sessions => sessions_panel(version, core, notebook, &core.sessions().await),
         Part::Variables => variables_panel(version, core, notebook),
         Part::Agents => agents_panel(version, core, notebook, &core.session_defs()),
         Part::Proposals => proposals_view(version, core, notebook),
         Part::Composer => composer(version, core, notebook, &core.session_defs()),
+        Part::Kept => String::new(),
     }
 }
 
-fn live(id: &str, event: &str, version: u64) -> String {
+pub fn live(id: &str, event: &str, version: u64) -> String {
     format!(
         "id=\"{id}\" data-guard data-v=\"{version}\" sse-swap=\"{event}\" hx-target=\"this\" hx-swap=\"outerHTML\""
     )
@@ -335,12 +334,19 @@ fn labelled(label: &str, code: &str) -> String {
 
 // blocks
 
-fn block_view(version: u64, core: &Core, block: &Block) -> String {
-    let live = live(
-        &format!("b-{}", block.id),
-        &format!("b-{}", block.id),
-        version,
-    );
+pub fn block_or_gone(version: u64, core: &Core, id: &str) -> String {
+    match core.block(id) {
+        Some(block) => block_view(version, core, &block),
+        None => format!("<div {} hidden></div>", block_live(id, version)),
+    }
+}
+
+fn block_live(id: &str, version: u64) -> String {
+    live(&format!("b-{id}"), &format!("b-{id}"), version)
+}
+
+pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
+    let live = block_live(&block.id, version);
     if block.state.is_dropped() {
         return format!("<div {live} hidden></div>");
     }
@@ -357,14 +363,23 @@ fn block_view(version: u64, core: &Core, block: &Block) -> String {
         .as_ref()
         .map(|description| format!("<div class=\"what\">{}</div>", esc(description)))
         .unwrap_or_default();
-    let why = block
-        .why
-        .as_ref()
-        .map(|why| format!("<div class=\"why\">Why: {}</div>", esc(why)))
-        .unwrap_or_default();
+    let why = match (&block.rerun_ask, &block.why) {
+        (Some(ask), _) => format!(
+            "<div class=\"why\">Why (run again{by}): {why}</div>",
+            by = if ask.by == block.author {
+                String::new()
+            } else {
+                format!(", asked by {}", esc(&ask.by))
+            },
+            why = esc(&ask.why),
+        ),
+        (None, Some(why)) => format!("<div class=\"why\">Why: {}</div>", esc(why)),
+        (None, None) => String::new(),
+    };
     let agent_view = if by_agent {
         format!(
-            "<div class=\"agentview\">read_block → {}</div>",
+            "<div class=\"agentview\">{} → {}</div>",
+            esc(&how_the_agent_reads(block)),
             esc(&what_the_agent_reads(block))
         )
     } else {
@@ -411,6 +426,9 @@ fn state_badge(block: &Block) -> (&'static str, String) {
         "s-done"
     };
     match block.state {
+        BlockState::Pending if block.rerun_ask.is_some() => {
+            ("s-proposed", "asks to run again".to_string())
+        }
         BlockState::Pending => ("s-proposed", "proposed".to_string()),
         BlockState::Saved => ("s-draft", "from the notebook file".to_string()),
         BlockState::Queued | BlockState::Running if block.release_when_done => (
@@ -457,9 +475,10 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
             String::new()
         };
         return format!(
-            "<textarea name=\"code\" class=\"code\" rows=\"{rows}\" spellcheck=\"false\">{code}</textarea>\
+            "{last_run}<textarea name=\"code\" class=\"code\" rows=\"{rows}\" spellcheck=\"false\">{code}</textarea>\
 <div class=\"actions\"><button class=\"{run_class}\" hx-post=\"/b/{id}/run\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button>{run_and_release}\
 <button class=\"no\" hx-post=\"/b/{id}/reject\" hx-include=\"closest .block\" data-working=\"Rejecting…\">Reject</button>{note}</div>{stopped}",
+            last_run = last_run_output(block),
             code = esc(&block.code),
             id = block.id,
             stopped = session_stopped_line(block),
@@ -483,8 +502,12 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
     let rerun = if matches!(block.state, BlockState::Finished | BlockState::Failed) {
         format!(
             "<div class=\"actions\"><button hx-post=\"/b/{id}/rerun\" data-working=\"Running…\">Run again</button>\
-<button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from the notebook? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>",
-            id = block.id
+<button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from {page}? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>",
+            id = block.id,
+            page = match block.home {
+                Home::Notebook(_) => "the notebook",
+                Home::OneOff => "the one-off page",
+            },
         )
     } else {
         String::new()
@@ -520,6 +543,24 @@ fn line_count(text: &str) -> String {
         1 => "1 line".to_string(),
         lines => format!("{lines} lines"),
     }
+}
+
+fn last_run_output(block: &Block) -> String {
+    let Some(last_run) = block.rerun_ask.as_ref().map(|ask| &ask.last_run) else {
+        return String::new();
+    };
+    let Some(output) = &last_run.output else {
+        return String::new();
+    };
+    let failed = if last_run.state == BlockState::Failed {
+        " failed"
+    } else {
+        ""
+    };
+    format!(
+        "<div class=\"label\">last run's output</div><pre class=\"out{failed}\">{}</pre>",
+        esc(output)
+    )
 }
 
 fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
@@ -601,6 +642,13 @@ fn output_view(block: &Block) -> String {
     format!("{output_part}{actions}")
 }
 
+fn how_the_agent_reads(block: &Block) -> String {
+    match (&block.home, &block.name) {
+        (Home::OneOff, Some(name)) => format!("read_one_off_block(\"{name}\")"),
+        _ => "read_block".to_string(),
+    }
+}
+
 fn what_the_agent_reads(block: &Block) -> String {
     match (block.state, block.read, &block.output) {
         (BlockState::Pending | BlockState::Saved, _, _) => "waiting for you to run it".to_string(),
@@ -617,6 +665,24 @@ fn what_the_agent_reads(block: &Block) -> String {
 // composer
 
 fn composer(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) -> String {
+    let chosen = session_i_last_ran_in(&core.blocks(notebook)).or_else(|| {
+        core.notebook(notebook)
+            .and_then(|n| n.sessions.first().cloned())
+    });
+    composer_card(
+        version,
+        sessions,
+        chosen,
+        &format!("/n/{}/block", esc(notebook)),
+    )
+}
+
+pub fn composer_card(
+    version: u64,
+    sessions: &[SessionDef],
+    chosen: Option<String>,
+    action: &str,
+) -> String {
     let live = live("composer", "composer", version);
     if sessions.is_empty() {
         return format!(
@@ -624,12 +690,7 @@ fn composer(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) 
 <p class=\"why\">No sessions yet. <a href=\"/sessions\">Define one</a> to run blocks in it.</p><p></p></div>"
         );
     }
-    let chosen = session_i_last_ran_in(core, notebook)
-        .or_else(|| {
-            core.notebook(notebook)
-                .and_then(|n| n.sessions.first().cloned())
-        })
-        .unwrap_or_else(|| sessions[0].name.clone());
+    let chosen = chosen.unwrap_or_else(|| sessions[0].name.clone());
     let options: String = sessions
         .iter()
         .map(|def| {
@@ -643,18 +704,17 @@ fn composer(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) 
 <span class=\"state s-draft\">draft</span></div>\
 <input class=\"describe\" name=\"description\" placeholder=\"what it does (optional)\">\
 <textarea name=\"code\" class=\"code\" rows=\"3\" spellcheck=\"false\" placeholder=\"code to run; {{{{name}}}} fills a variable\"></textarea>\
-<div class=\"actions\"><button class=\"ok\" hx-post=\"/n/{nb}/block\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button></div></div>",
-        nb = esc(notebook),
+<div class=\"actions\"><button class=\"ok\" hx-post=\"{action}\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button></div></div>",
     )
 }
 
-fn session_i_last_ran_in(core: &Core, notebook: &str) -> Option<String> {
-    core.blocks(notebook)
-        .into_iter()
+pub fn session_i_last_ran_in(blocks_oldest_first: &[Block]) -> Option<String> {
+    blocks_oldest_first
+        .iter()
         .rev()
         .filter(|block| !block.state.is_dropped())
         .find(|block| block.author == HUMAN)
-        .map(|block| block.session)
+        .map(|block| block.session.clone())
 }
 
 fn code_html(code: &str) -> String {
@@ -685,7 +745,7 @@ mod tests {
     }
 
     fn my_block(state: BlockState, code: &str, output: Option<&str>) -> Block {
-        let mut block = Block::new("nb", "sh", code, HUMAN);
+        let mut block = Block::new(Home::Notebook("nb".to_string()), "sh", code, HUMAN);
         block.state = state;
         block.output = output.map(str::to_string);
         block

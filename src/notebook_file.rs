@@ -183,10 +183,15 @@ fn longest_backtick_run(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Home;
+
+    fn nb() -> Home {
+        Home::Notebook("nb".to_string())
+    }
 
     #[test]
     fn round_trips_blocks_including_fences_in_code() {
-        let mut block = Block::new("nb", "prod", "echo '```'\nls", "claude-1");
+        let mut block = Block::new(nb(), "prod", "echo '```'\nls", "claude-1");
         block.id = "abc".into();
         let parsed = parse(&serialize("nb", &[block])).unwrap();
         assert_eq!(parsed.len(), 1);
@@ -203,16 +208,16 @@ mod tests {
 
     #[test]
     fn holds_no_output() {
-        let mut block = Block::new("nb", "prod", "ls", "human");
+        let mut block = Block::new(nb(), "prod", "ls", "human");
         block.output = Some("SECRET OUTPUT".into());
         assert!(!serialize("nb", &[block]).contains("SECRET OUTPUT"));
     }
 
     #[test]
     fn keeps_the_why_on_one_line_above_its_block_only() {
-        let mut explained = Block::new("nb", "prod", "ls", "claude-1");
+        let mut explained = Block::new(nb(), "prod", "ls", "claude-1");
         explained.why = Some("check the\nlogs".into());
-        let plain = Block::new("nb", "prod", "pwd", "human");
+        let plain = Block::new(nb(), "prod", "pwd", "human");
         let parsed = parse(&serialize("nb", &[explained, plain])).unwrap();
         assert_eq!(parsed[0].why.as_deref(), Some("check the logs"));
         assert_eq!(parsed[1].why, None);
@@ -231,7 +236,7 @@ mod tests {
 
     #[test]
     fn a_named_block_round_trips_through_the_file() {
-        let mut block = Block::new("nb", "prod", "ls", "claude-1");
+        let mut block = Block::new(nb(), "prod", "ls", "claude-1");
         block.id = "abc".into();
         block.name = Some("pod-restarts".into());
         block.description = Some("Lists the pods.".into());
