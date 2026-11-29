@@ -373,7 +373,7 @@ fn block_view(version: u64, core: &Core, block: &Block) -> String {
     let fold = if matches!(block.state, BlockState::Pending | BlockState::Saved) {
         ""
     } else {
-        "<button type=\"button\" class=\"bfold\" title=\"fold the block\"></button>"
+        "<button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button>"
     };
     format!(
         "<div class=\"block {side}\" {live}><div class=\"bhead\">{fold}{name}<span class=\"who\">{who}</span> → <b>{session}</b>\

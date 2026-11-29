@@ -65,7 +65,8 @@ pre.out.failed { color: var(--bad); }
 textarea.code { display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px; background: var(--code); color: var(--ink); border: 1px solid transparent; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }
 textarea.code:focus { border-color: var(--agent); outline: none; }
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 12px 0; }
-details.part > summary { display: block; cursor: pointer; }
+details.part > summary { display: block; list-style: none; cursor: pointer; }
+details.part > summary::-webkit-details-marker { display: none; }
 details.part > summary::before { content: "▾ "; }
 details.part:not([open]) > summary { margin-bottom: 8px; }
 details.part:not([open]) > summary::before { content: "▸ "; }

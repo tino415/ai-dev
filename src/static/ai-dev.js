@@ -117,11 +117,23 @@
   document.addEventListener('focusout', later);
   document.addEventListener('input', later);
   const foldKey = (block, part) => `ai-dev.fold.${block.id.replace(/^b-/, '')}.${part}`;
-  const remember = (block, part, fold) => localStorage.setItem(foldKey(block, part), fold);
   const foldable = (block) => !!block.querySelector('button.bfold');
 
-  function shut(block, folded) {
+  function remember(block, part, fold) {
+    try { localStorage.setItem(foldKey(block, part), fold); } catch {}
+  }
+
+  function stored(block, part) {
+    try { return localStorage.getItem(foldKey(block, part)); } catch { return null; }
+  }
+
+  function showShut(block, folded) {
     block.classList.toggle('shut', folded);
+    block.querySelector('button.bfold').setAttribute('aria-expanded', String(!folded));
+  }
+
+  function shut(block, folded) {
+    showShut(block, folded);
     remember(block, 'block', folded ? 'folded' : 'open');
   }
 
@@ -135,10 +147,10 @@
   function applyStoredFolds(root) {
     const blocks = [root, ...root.querySelectorAll('.block')].filter((el) => el.matches('.block[id^="b-"]'));
     for (const block of blocks) {
-      if (foldable(block)) block.classList.toggle('shut', localStorage.getItem(foldKey(block, 'block')) === 'folded');
+      if (foldable(block)) showShut(block, stored(block, 'block') === 'folded');
       for (const part of block.querySelectorAll('details.part')) {
-        const stored = localStorage.getItem(foldKey(block, part.dataset.fold));
-        if (stored) part.open = stored === 'open';
+        const fold = stored(block, part.dataset.fold);
+        if (fold) part.open = fold === 'open';
       }
     }
   }

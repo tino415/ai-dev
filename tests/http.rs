@@ -340,7 +340,7 @@ async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_
     let page = s.notebook_page(&cookie).await;
     assert!(
         page.contains(
-            "<div class=\"bhead\"><button type=\"button\" class=\"bfold\" title=\"fold the block\"></button><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
+            "<div class=\"bhead\"><button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
         ),
         "{page}"
     );
@@ -358,9 +358,12 @@ async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     let proposed = s.core.add_block("nb", "sh", "ls", "agent-a").unwrap();
 
     let page = s.notebook_page(&cookie).await;
-    let block_and_composer = &page[page.find(&format!("id=\"b-{}\"", proposed.id)).unwrap()..];
-    assert!(!block_and_composer.contains("<details"), "{page}");
-    assert!(!block_and_composer.contains("bfold"), "{page}");
+    let start = page.find(&format!("id=\"b-{}\"", proposed.id)).unwrap();
+    let end = page.find("id=\"composer\"").unwrap();
+    let block = &page[start..end];
+    assert!(block.contains(">ls</textarea>"), "{block}");
+    assert!(!block.contains("<details"), "{block}");
+    assert!(!block.contains("bfold"), "{block}");
 }
 
 #[tokio::test]
