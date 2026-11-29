@@ -116,6 +116,54 @@
   }
   document.addEventListener('focusout', later);
   document.addEventListener('input', later);
+  const foldKey = (block, part) => `ai-dev.fold.${block.id.replace(/^b-/, '')}.${part}`;
+  const remember = (block, part, fold) => localStorage.setItem(foldKey(block, part), fold);
+  const foldable = (block) => !!block.querySelector('button.bfold');
+
+  function shut(block, folded) {
+    block.classList.toggle('shut', folded);
+    remember(block, 'block', folded ? 'folded' : 'open');
+  }
+
+  function openEveryPart(block) {
+    for (const part of block.querySelectorAll('details.part')) {
+      part.open = true;
+      remember(block, part.dataset.fold, 'open');
+    }
+  }
+
+  function applyStoredFolds(root) {
+    const blocks = [root, ...root.querySelectorAll('.block')].filter((el) => el.matches('.block[id^="b-"]'));
+    for (const block of blocks) {
+      if (foldable(block)) block.classList.toggle('shut', localStorage.getItem(foldKey(block, 'block')) === 'folded');
+      for (const part of block.querySelectorAll('details.part')) {
+        const stored = localStorage.getItem(foldKey(block, part.dataset.fold));
+        if (stored) part.open = stored === 'open';
+      }
+    }
+  }
+
+  document.addEventListener('htmx:load', (event) => applyStoredFolds(event.detail.elt));
+
+  document.addEventListener('click', (event) => {
+    const summary = event.target.closest('details.part > summary');
+    if (summary) {
+      const part = summary.parentElement;
+      remember(part.closest('.block'), part.dataset.fold, part.open ? 'folded' : 'open');
+    }
+    const fold = event.target.closest('button.bfold');
+    if (fold) {
+      const block = fold.closest('.block');
+      shut(block, !block.classList.contains('shut'));
+    }
+    const all = event.target.closest('.foldall [data-all]');
+    if (!all) return;
+    for (const block of [...document.querySelectorAll('#blocks .block')].filter(foldable)) {
+      shut(block, all.dataset.all === 'shut');
+      if (all.dataset.all === 'open') openEveryPart(block);
+    }
+  });
+
   document.addEventListener('click', (event) => {
     if (!event.target.matches('#flash button')) return;
     event.target.closest('#flash').hidden = true;
