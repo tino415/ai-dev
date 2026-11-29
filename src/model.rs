@@ -137,6 +137,8 @@ pub struct RerunAsk {
     pub by: String,
     pub why: String,
     pub last_run: LastRun,
+    #[serde(default)]
+    pub newer_one_offs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

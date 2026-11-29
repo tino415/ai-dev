@@ -58,15 +58,16 @@ opens every block and part. Folds are kept per block in this browser, not on the
 ## One-off
 
 The One-off page holds blocks outside any notebook, newest at the top, and keeps the last 100: a new block
-drops the oldest one with its output, whatever its state. A running block that drops keeps running in its
-session, off the page. Reject and Delete take a block off the page at once.
+drops the oldest one that is not queued or running, with its output. The page holds more than 100 only when
+too few blocks are idle to drop. Reject and Delete take a block off the page at once.
 
 Any agent with the agent token proposes one with `propose_one_off_block(agent, session, code, name,
 description, why)`, with no join; `agent` is a label it gives itself. The session is a saved one from
 `list_sessions`. A name is used once among the kept blocks. `read_one_off_block(name)` reads an agent's block
-by name, its output only after "Let agent read"; a block you wrote reads as removed. `rerun_one_off_block(agent, name, why)` asks to run a block that has
-run again: the block moves to the top, shows the why and the last run's output above its code, and waits for
-Run; Reject puts the last run back. Run again from the page moves a block to the top too. The session's run
+by name, its output only after "Let agent read"; a block you wrote reads as removed.
+`rerun_one_off_block(agent, name, why)` asks to run a block that has run again: the block moves to the top,
+shows the why and the last run's output above its code, and waits for Run; Reject puts the last run back and
+returns the block to its place. Run again from the page moves a block to the top too. The session's run
 and read policies apply as in a notebook. Variables come from the profile picked on the page, and
 `list_variables` with no token lists them.
 

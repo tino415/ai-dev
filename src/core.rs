@@ -178,7 +178,7 @@ impl Core {
             state: Mutex::new(State {
                 persisted,
                 vars,
-                blocks: one_off.into_iter().map(as_loaded_after_a_restart).collect(),
+                blocks: one_offs_after_a_restart(one_off),
                 files: HashMap::new(),
                 last_activity: HashMap::new(),
                 proposals: Vec::new(),
@@ -778,7 +778,7 @@ impl Core {
         }
         state.blocks.push(block.clone());
         let dropped = match home {
-            Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state),
+            Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id),
             Home::Notebook(_) => Vec::new(),
         };
         self.save_state(&state)?;
@@ -838,6 +838,7 @@ impl Core {
             .iter()
             .find(|s| s.name == block.session)
             .map(|s| s.run_policy);
+        let newer_one_offs = one_offs_newer_than(&state.blocks, &id);
         let block = block_mut(&mut state, &id)?;
         match block.state {
             BlockState::Finished | BlockState::Failed => {}
@@ -855,6 +856,7 @@ impl Core {
                 read: block.read,
                 hidden_input_sent: block.hidden_input_sent,
             },
+            newer_one_offs,
         });
         block.state = BlockState::Pending;
         block.read = ReadDecision::Undecided;
@@ -969,10 +971,13 @@ impl Core {
         }
         let note = note.filter(|n| !n.trim().is_empty());
         let home = block.home.clone();
+        let mut moved_back = false;
         match (&home, block.rerun_ask.take()) {
             (_, Some(ask)) => {
                 put_the_last_run_back(block, ask.last_run);
                 block.note = note.or(block.note.take());
+                put_back_below(&mut state.blocks, id, &ask.newer_one_offs);
+                moved_back = true;
             }
             (Home::OneOff, None) => state.blocks.retain(|b| b.id != id),
             (Home::Notebook(_), None) => {
@@ -983,6 +988,9 @@ impl Core {
         self.save_notebook_of(&mut state, &home)?;
         drop(state);
         self.notify_block(&home, id);
+        if moved_back {
+            self.notify_moved_if_one_off(&home, id);
+        }
         Ok(())
     }
 
@@ -1952,16 +1960,25 @@ fn saved_block(notebook: &str, saved: notebook_file::SavedBlock) -> Block {
     block
 }
 
-fn as_loaded_after_a_restart(mut block: Block) -> Block {
-    match (block.state, block.rerun_ask.take()) {
-        (BlockState::Queued, Some(ask)) => put_the_last_run_back(&mut block, ask.last_run),
-        (BlockState::Queued | BlockState::Running, _) => {
-            block.state = BlockState::Failed;
-            block.output = Some(STOPPED_WHILE_IT_RAN.to_string());
+fn one_offs_after_a_restart(saved: Vec<Block>) -> Vec<Block> {
+    let mut blocks = saved.clone();
+    for block in saved {
+        let Some(loaded) = blocks.iter_mut().find(|b| b.id == block.id) else {
+            continue;
+        };
+        match (block.state, loaded.rerun_ask.take()) {
+            (BlockState::Queued, Some(ask)) => {
+                put_the_last_run_back(loaded, ask.last_run);
+                put_back_below(&mut blocks, &block.id, &ask.newer_one_offs);
+            }
+            (BlockState::Queued | BlockState::Running, _) => {
+                loaded.state = BlockState::Failed;
+                loaded.output = Some(STOPPED_WHILE_IT_RAN.to_string());
+            }
+            (_, ask) => loaded.rerun_ask = ask,
         }
-        (_, ask) => block.rerun_ask = ask,
     }
-    block
+    blocks
 }
 
 fn put_the_last_run_back(block: &mut Block, last_run: LastRun) {
@@ -1992,12 +2009,43 @@ fn move_to_the_top(state: &mut State, id: &str) {
     }
 }
 
-fn drop_the_oldest_one_offs_past_the_kept(state: &mut State) -> Vec<String> {
+fn one_offs_newer_than(blocks: &[Block], id: &str) -> Vec<String> {
+    blocks
+        .iter()
+        .filter(|b| b.is_one_off())
+        .skip_while(|b| b.id != id)
+        .skip(1)
+        .map(|b| b.id.clone())
+        .collect()
+}
+
+fn put_back_below(blocks: &mut Vec<Block>, id: &str, newer_when_asked: &[String]) {
+    let Some(at) = blocks.iter().position(|b| b.id == id) else {
+        return;
+    };
+    let block = blocks.remove(at);
+    let place = blocks
+        .iter()
+        .position(|b| newer_when_asked.contains(&b.id))
+        .unwrap_or(blocks.len());
+    blocks.insert(place, block);
+}
+
+pub fn the_next_newer_one_off(blocks_oldest_first: &[Block], id: &str) -> Option<String> {
+    blocks_oldest_first
+        .iter()
+        .skip_while(|b| b.id != id)
+        .nth(1)
+        .map(|b| b.id.clone())
+}
+
+fn drop_the_oldest_one_offs_past_the_kept(state: &mut State, just_added: &str) -> Vec<String> {
     let kept = state.blocks.iter().filter(|b| b.is_one_off()).count();
     let dropped: Vec<String> = state
         .blocks
         .iter()
-        .filter(|b| b.is_one_off())
+        .filter(|b| b.is_one_off() && b.id != just_added)
+        .filter(|b| !matches!(b.state, BlockState::Queued | BlockState::Running))
         .take(kept.saturating_sub(ONE_OFF_KEPT))
         .map(|b| b.id.clone())
         .collect();

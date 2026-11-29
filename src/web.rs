@@ -22,7 +22,7 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::auth::{Auth, PASSKEY_SCRIPT};
-use crate::core::{Change, Core, VariableScope, page_of};
+use crate::core::{Change, Core, VariableScope, page_of, the_next_newer_one_off};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
 use crate::notebook_view::{self, Part, attach_line, policy_text, session_heading, toggle_label};
@@ -577,7 +577,11 @@ async fn one_off_events_for(
         Ok(Change::BlockMoved {
             home: Home::OneOff,
             id,
-        }) => vec![("block-moved".to_string(), Part::Block(id))],
+        }) => {
+            return vec![Ok(Event::default()
+                .event("block-moved")
+                .data(where_it_moved(core, &id)))];
+        }
         Ok(Change::Sessions) => vec![
             ("sessions".to_string(), Part::Sessions),
             ("composer".to_string(), Part::Composer),
@@ -595,6 +599,13 @@ async fn one_off_events_for(
         events.push(Ok(Event::default().event(name).data(html)));
     }
     events
+}
+
+fn where_it_moved(core: &Core, id: &str) -> String {
+    let below = the_next_newer_one_off(&core.one_off_blocks_oldest_first(), id)
+        .map(|newer| format!(" data-below=\"b-{newer}\""))
+        .unwrap_or_default();
+    format!("<i id=\"b-{id}\"{below}></i>")
 }
 
 async fn add_one_off_block(

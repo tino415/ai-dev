@@ -47,7 +47,7 @@ pub async fn render(core: &Core, part: Part) -> String {
 
 fn kept_note(version: u64, core: &Core) -> String {
     format!(
-        "<p class=\"note\" {live}><b>{kept} of {ONE_OFF_KEPT} kept.</b> A new block drops the oldest one, with its output. \
+        "<p class=\"note\" {live}><b>{kept} of {ONE_OFF_KEPT} kept.</b> A new block drops the oldest one not queued or running, with its output. \
 Run again moves a block to the top.</p>",
         live = live("kept", "kept", version),
         kept = core.one_off_blocks_oldest_first().len(),

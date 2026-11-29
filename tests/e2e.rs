@@ -1541,7 +1541,7 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent)
 }
 
 #[tokio::test]
-async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_keeps_its_output() {
+async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_puts_it_back() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1555,17 +1555,14 @@ async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_kee
     ui.click(&format!("#b-{asked} button.no")).await;
 
     ui.wait_until(
-        "the block is back to ran, its output kept",
+        "the block is back to ran below the newer one, its output kept",
         &format!(
             "document.querySelector('#b-{asked} .state')?.innerText === 'ran · agent read' \
-             && document.querySelector('#b-{asked} pre.out')?.innerText.includes('disk-42-percent-full')"
+             && document.querySelector('#b-{asked} pre.out')?.innerText.includes('disk-42-percent-full') \
+             && [...document.querySelectorAll('#blocks > .block')].map(b => b.id).join() === 'b-{newer},b-{asked}'"
         ),
     )
     .await;
-    let order: Vec<String> = ui
-        .eval("[...document.querySelectorAll('#blocks > .block')].map(b => b.id)")
-        .await;
-    assert_eq!(order, [format!("b-{asked}"), format!("b-{newer}")]);
     let read = agent
         .call("read_one_off_block", json!({ "name": "disk-usage" }))
         .await;

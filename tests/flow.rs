@@ -1226,33 +1226,23 @@ async fn the_101st_one_off_block_drops_the_oldest_even_when_it_is_proposed() {
 }
 
 #[tokio::test]
-async fn a_running_one_off_block_that_drops_leaves_the_page_and_its_session_finishes_the_command() {
+async fn a_running_one_off_block_stays_past_the_limit_and_the_oldest_other_block_drops() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let finished = h.dir.path().join("finished");
     let running = h
         .core
-        .add_my_one_off_block(
-            "sh",
-            &format!("sleep 2; touch {}", finished.display()),
-            "",
-            "",
-        )
+        .add_my_one_off_block("sh", "sleep 2", "", "")
         .unwrap();
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
+    let oldest_proposed = propose_one_off(&h.core, "oldest-proposed", "true").unwrap();
+    propose_one_offs(&h.core, 1..99);
 
-    propose_one_offs(&h.core, 0..100);
+    propose_one_offs(&h.core, 99..100);
 
-    assert!(h.core.block(&running.id).is_none());
-    for _ in 0..100 {
-        if finished.exists() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(finished.exists(), "the session never finished the command");
-    assert!(h.core.block(&running.id).is_none());
+    assert!(h.core.block(&oldest_proposed.id).is_none());
+    assert_eq!(one_off_ids(&h.core)[0], running.id);
+    wait_for(&h.core, &running.id, BlockState::Finished).await;
 }
 
 #[tokio::test]
@@ -1317,6 +1307,49 @@ async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
         (BlockState::Finished, true)
     );
     assert_eq!(loaded.output.unwrap().trim(), "first-run");
+    assert_eq!(one_off_ids(&reopened), [asked.id, busy.id]);
+}
+
+#[tokio::test]
+async fn a_new_one_off_block_is_kept_when_every_other_kept_block_is_busy() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let mut def = h.core.session("sh").unwrap();
+    def.run_policy = Policy::Auto;
+    h.core.save_session(def).unwrap();
+    let busy = h
+        .core
+        .add_my_one_off_block("sh", "sleep 30", "", "")
+        .unwrap();
+    h.core.approve_run(&busy.id, None, None).unwrap();
+    wait_for(&h.core, &busy.id, BlockState::Running).await;
+    propose_one_offs(&h.core, 0..100);
+
+    let mine = h.core.add_my_one_off_block("sh", "uptime", "", "").unwrap();
+
+    assert_eq!(one_off_ids(&h.core).len(), ONE_OFF_KEPT + 2);
+    assert_eq!(one_off_ids(&h.core).last(), Some(&mine.id));
+}
+
+#[tokio::test]
+async fn reject_on_a_rerun_ask_puts_the_block_below_the_blocks_that_were_newer_when_asked() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let oldest = propose_one_off(&h.core, "oldest", "true").unwrap();
+    let moved_up = one_off_that_ran(&h.core, "moved-up", "true").await;
+    let asked = one_off_that_ran(&h.core, "asked", "true").await;
+    let newer = propose_one_off(&h.core, "newer", "true").unwrap();
+    h.core
+        .ask_to_rerun_one_off("asked", "agent-a", "to see if it changed")
+        .unwrap();
+    h.core.rerun_block(&moved_up.id).unwrap();
+
+    h.core.reject_block(&asked.id, None).unwrap();
+
+    assert_eq!(
+        one_off_ids(&h.core),
+        [oldest.id, asked.id, newer.id, moved_up.id]
+    );
 }
 
 #[tokio::test]
@@ -1355,16 +1388,19 @@ async fn a_rerun_ask_moves_the_block_to_the_top_and_waits_for_the_run_click() {
 }
 
 #[tokio::test]
-async fn reject_on_a_rerun_ask_leaves_the_block_ran_with_its_earlier_output() {
+async fn reject_on_a_rerun_ask_leaves_the_block_ran_with_its_earlier_output_in_its_place() {
     let h = harness();
     bash_session(&h.core, "sh").await;
+    let older = propose_one_off(&h.core, "older", "true").unwrap();
     let ran = one_off_that_ran(&h.core, "disk", "echo first-run").await;
+    let newer = propose_one_off(&h.core, "newer", "true").unwrap();
     h.core
         .ask_to_rerun_one_off("disk", "agent-a", "to see if it changed")
         .unwrap();
 
     h.core.reject_block(&ran.id, None).unwrap();
 
+    assert_eq!(one_off_ids(&h.core), [older.id, ran.id.clone(), newer.id]);
     let kept = h.core.block(&ran.id).unwrap();
     assert_eq!(
         (kept.state, kept.read, kept.rerun_ask.is_none()),
