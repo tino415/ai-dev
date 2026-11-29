@@ -65,6 +65,21 @@ pre.out.failed { color: var(--bad); }
 textarea.code { display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px; background: var(--code); color: var(--ink); border: 1px solid transparent; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }
 textarea.code:focus { border-color: var(--agent); outline: none; }
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 12px 0; }
+details.part > summary { display: block; list-style: none; cursor: pointer; }
+details.part > summary::-webkit-details-marker { display: none; }
+details.part > summary::before { content: "▾ "; }
+details.part:not([open]) > summary { margin-bottom: 8px; }
+details.part:not([open]) > summary::before { content: "▸ "; }
+.label .count { text-transform: none; letter-spacing: 0; }
+button.bfold { padding: 0 4px; border: 0; background: none; color: var(--muted); font-size: 13px; line-height: 1; }
+button.bfold::before { content: "▾"; }
+.block.shut button.bfold::before { content: "▸"; }
+.block.shut > :not(.bhead):not(.what):not(.decide) { display: none; }
+.block.shut > .bhead { border-bottom: 0; }
+.block.shut > .what { padding-bottom: 8px; }
+.block.shut > .decide { padding-top: 8px; }
+.foldall { display: flex; gap: 8px; justify-content: flex-end; margin: -8px 0 8px; }
+.foldall button { font-size: 12px; padding: 3px 10px; color: var(--muted); }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 12px 12px; }
 .actions input { flex: 1; min-width: 12rem; }
 input, select, textarea { font: inherit; font-size: 13px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); }

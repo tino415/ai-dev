@@ -1111,6 +1111,265 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
     }
 }
 
+fn shown(selector: &str) -> String {
+    format!("document.querySelector({selector:?})?.checkVisibility() === true")
+}
+
+fn hidden(selector: &str) -> String {
+    format!("document.querySelector({selector:?})?.checkVisibility() === false")
+}
+
+fn opened(selector: &str) -> String {
+    format!("document.querySelector({selector:?})?.open === true")
+}
+
+fn closed(selector: &str) -> String {
+    format!("document.querySelector({selector:?})?.open === false")
+}
+
+async fn reload_live_notebook(ui: &Ui) {
+    ui.page.reload().await.unwrap();
+    ui.page.wait_for_navigation().await.unwrap();
+    ui.wait_until(
+        "the reloaded notebook listens for changes",
+        "document.documentElement.dataset.live === 'open'",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_notebook(&ui, &server, "nb").await;
+    let token = agent.join(&ui, "nb", "agent-a").await;
+    let id = agent
+        .propose(
+            &token,
+            "echo tick-1; sleep 2; echo tick-2; sleep 2; echo tick-3",
+            "prints slowly",
+        )
+        .await;
+    let block = format!("#b-{id}");
+    let output = format!("{block} details[data-fold=output]");
+
+    ui.click(&format!("{block} button.primary")).await;
+    ui.wait_until(
+        "the output so far shows, open",
+        &format!(
+            "{} && document.querySelector('{block} pre.out').textContent.includes('tick-1')",
+            opened(&output)
+        ),
+    )
+    .await;
+    ui.click(&format!("{output} > summary")).await;
+    ui.wait_until("the output folds", &closed(&output)).await;
+    ui.wait_until(
+        "the block printed more and ended",
+        &format!(
+            "document.querySelector('{block} pre.out')?.textContent.includes('tick-3') \
+             && document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"
+        ),
+    )
+    .await;
+    ui.wait_until("the output is still folded", &closed(&output))
+        .await;
+
+    reload_live_notebook(&ui).await;
+    ui.wait_until("the output is folded after a reload", &closed(&output))
+        .await;
+}
+
+#[tokio::test]
+async fn a_whole_folded_block_keeps_let_agent_read_in_view_and_it_works() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_notebook(&ui, &server, "nb").await;
+    let token = agent.join(&ui, "nb", "agent-a").await;
+    let id = agent.propose(&token, "echo read-me", "to read it").await;
+    let block = format!("#b-{id}");
+
+    ui.click(&format!("{block} button.primary")).await;
+    ui.wait_until(
+        "the block waits for read approval",
+        &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"),
+    )
+    .await;
+    ui.click(&format!("{block} button.bfold")).await;
+    ui.wait_until(
+        "the block folds to its head, its description and the decision",
+        &format!(
+            "{} && {} && {} && {}",
+            hidden(&format!("{block} pre.out")),
+            hidden(&format!("{block} .why")),
+            shown(&format!("{block} .what")),
+            shown(&format!("{block} .decide button.ok"))
+        ),
+    )
+    .await;
+    ui.click(&format!("{block} .decide button.ok")).await;
+    ui.wait_until(
+        "the agent read it and the block stays folded",
+        &format!(
+            "document.querySelector('{block} .state')?.innerText.includes('agent read') \
+             && document.querySelector('{block}').classList.contains('shut')"
+        ),
+    )
+    .await;
+    let read = agent
+        .call("read_block", json!({ "token": token, "block_id": id }))
+        .await;
+    assert!(
+        read["output"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("read-me"),
+        "{read}"
+    );
+    assert_never_reloaded(&ui).await;
+}
+
+#[tokio::test]
+async fn fold_all_leaves_a_proposed_block_open_and_unfold_all_opens_a_long_output() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_notebook(&ui, &server, "nb").await;
+    let token = agent.join(&ui, "nb", "agent-a").await;
+    let long = format!(
+        "#b-{}",
+        agent
+            .propose(&token, "seq 1 15", "prints fifteen lines")
+            .await
+    );
+    ui.click(&format!("{long} button.primary")).await;
+    let long_output = format!("{long} details[data-fold=output]");
+    ui.wait_until(
+        "the long output ended folded",
+        &format!(
+            "{} && document.querySelector('{long} .state')?.innerText.includes('waiting for read approval')",
+            closed(&long_output)
+        ),
+    )
+    .await;
+    let proposed = format!(
+        "#b-{}",
+        agent.propose(&token, "echo later", "runs later").await
+    );
+    ui.wait_until(
+        "the proposed block arrived",
+        &shown(&format!("{proposed} textarea")),
+    )
+    .await;
+
+    ui.click(".foldall [data-all=shut]").await;
+    ui.wait_until(
+        "the ran block folds and the proposed one stays open",
+        &format!(
+            "document.querySelector('{long}').classList.contains('shut') \
+             && !document.querySelector('{proposed}').classList.contains('shut') && {}",
+            shown(&format!("{proposed} textarea"))
+        ),
+    )
+    .await;
+
+    ui.click(".foldall [data-all=open]").await;
+    ui.wait_until(
+        "the ran block and its long output open",
+        &format!(
+            "!document.querySelector('{long}').classList.contains('shut') && {} && {}",
+            opened(&long_output),
+            shown(&format!("{long} pre.out"))
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_folded_blocks() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_notebook(&ui, &server, "nb").await;
+    let token = agent.join(&ui, "nb", "agent-a").await;
+    let shut = format!(
+        "#b-{}",
+        agent
+            .propose_explained(
+                &token,
+                "echo disk-$((40 + 2))-percent-full",
+                &Explained {
+                    name: "disk-usage",
+                    description: "Prints how full the disk is.",
+                    why: "to see how full the disk is",
+                },
+            )
+            .await
+    );
+    let long = format!(
+        "#b-{}",
+        agent
+            .propose_explained(
+                &token,
+                "for n in $(seq 1 14); do echo \"payouts worker-$n stuck\"; done",
+                &Explained {
+                    name: "stuck-jobs",
+                    description: "Lists the stuck jobs, one per line.",
+                    why: "the payout queue stopped draining",
+                },
+            )
+            .await
+    );
+    let proposed = format!(
+        "#b-{}",
+        agent
+            .propose_explained(
+                &token,
+                "echo resumed",
+                &Explained {
+                    name: "resume-queue",
+                    description: "Resumes the payouts queue.",
+                    why: "the queue is paused",
+                },
+            )
+            .await
+    );
+    for block in [&shut, &long] {
+        ui.click(&format!("{block} button.primary")).await;
+        ui.wait_until(
+            "the block waits for read approval",
+            &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"),
+        )
+        .await;
+    }
+    ui.click(&format!("{shut} button.bfold")).await;
+    ui.wait_until(
+        "the first block folds whole, the long output starts folded",
+        &format!(
+            "document.querySelector('{shut}').classList.contains('shut') && {} && {}",
+            closed(&format!("{long} details[data-fold=output]")),
+            shown(&format!("{proposed} textarea"))
+        ),
+    )
+    .await;
+    ui.screenshot(&server, "notebook-folded").await;
+}
+
 #[tokio::test]
 #[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
 async fn screenshots_of_a_block_waiting_at_a_full_screen_prompt() {

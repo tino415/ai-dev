@@ -46,6 +46,14 @@ agent read the output when the block ends; "Ask me before the agent reads" takes
 The endpoint is stateless: a call needs no `mcp-session-id`, so a restart of ai-dev does not break a
 connected agent.
 
+## Folds
+
+A block's script and output each fold under their label, and the ▸/▾ in a block's head folds the whole
+block down to its head and description; a button that waits on you, such as "Let agent read", stays in view.
+A script or output over 10 lines starts folded once its block finished or failed. A block waiting for its
+run, proposed or from the notebook file, does not fold. "Fold all" folds every other block, "Unfold all"
+opens every block and part. Folds are kept per block in this browser, not on the server.
+
 ## Test
 
 ```

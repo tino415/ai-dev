@@ -27,6 +27,7 @@ pub async fn layout(core: &Core, notebook: &str) -> String {
 <main><p class=\"note\">Blue edge: an agent wrote it. Green edge: you wrote it. Nothing reaches a session before Run, \
 and no output reaches an agent before \"Let agent read\", unless the session's policy says auto.</p>\
 <div hidden data-stale sse-swap=\"stale\" hx-swap=\"none\"></div>{file_error}{proposals}\
+<div class=\"foldall\"><button type=\"button\" data-all=\"shut\">▸ Fold all</button><button type=\"button\" data-all=\"open\">▾ Unfold all</button></div>\
 <div id=\"blocks\" data-append sse-swap=\"block-added\" hx-target=\"this\" hx-swap=\"beforeend\">{blocks}</div>{composer}</main></div>",
         n = esc(notebook),
         sessions = render(core, notebook, Part::Sessions).await,
@@ -369,8 +370,13 @@ fn block_view(version: u64, core: &Core, block: &Block) -> String {
     } else {
         String::new()
     };
+    let fold = if matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        ""
+    } else {
+        "<button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button>"
+    };
     format!(
-        "<div class=\"block {side}\" {live}><div class=\"bhead\">{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
+        "<div class=\"block {side}\" {live}><div class=\"bhead\">{fold}{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
 <span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
         who = if by_agent {
@@ -483,7 +489,37 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
     } else {
         String::new()
     };
-    format!("<pre>{}</pre>{edited}{note}{rerun}", code_html(&block.code))
+    let script = fold_part(
+        "script",
+        "script",
+        &block.code,
+        block.state,
+        &format!("<pre>{}</pre>{edited}", code_html(&block.code)),
+    );
+    format!("{script}{note}{rerun}")
+}
+
+fn fold_part(part: &str, label: &str, text: &str, state: BlockState, content: &str) -> String {
+    let open = if starts_folded(text, state) {
+        ""
+    } else {
+        " open"
+    };
+    format!(
+        "<details class=\"part\" data-fold=\"{part}\"{open}><summary class=\"label\">{label} <span class=\"count\">· {lines}</span></summary>{content}</details>",
+        lines = line_count(text),
+    )
+}
+
+pub fn starts_folded(text: &str, state: BlockState) -> bool {
+    text.lines().count() > 10 && matches!(state, BlockState::Finished | BlockState::Failed)
+}
+
+fn line_count(text: &str) -> String {
+    match text.lines().count() {
+        1 => "1 line".to_string(),
+        lines => format!("{lines} lines"),
+    }
 }
 
 fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
@@ -492,7 +528,7 @@ fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
         return String::new();
     }
     format!(
-        "<div class=\"actions\"><button hx-post=\"/b/{id}/hold-read\" data-working=\"…\">Ask me before the agent reads</button></div>",
+        "<div class=\"actions decide\"><button hx-post=\"/b/{id}/hold-read\" data-working=\"…\">Ask me before the agent reads</button></div>",
         id = block.id
     )
 }
@@ -502,7 +538,7 @@ fn hidden_input_form(block: &Block) -> String {
         return String::new();
     }
     format!(
-        "<form class=\"actions\" hx-post=\"/b/{id}/input\" autocomplete=\"off\">\
+        "<form class=\"actions decide\" hx-post=\"/b/{id}/input\" autocomplete=\"off\">\
 <input type=\"password\" name=\"value\" placeholder=\"hidden input, such as a password\" autocomplete=\"off\" required>\
 <button type=\"submit\" data-working=\"Sending…\">Send</button>\
 <button class=\"no\" type=\"button\" hx-post=\"/b/{id}/interrupt\" hx-params=\"none\" data-working=\"Interrupting…\">Interrupt</button></form>",
@@ -520,8 +556,8 @@ fn session_stopped_line(block: &Block) -> String {
         ""
     };
     format!(
-        "<div class=\"why stopped\">Session {session} is not running{release}</div>\
-<div class=\"actions\"><button class=\"primary\" hx-post=\"/b/{id}/start-and-run\" data-working=\"Starting…\">Start {session} and run</button>\
+        "<div class=\"why stopped decide\">Session {session} is not running{release}</div>\
+<div class=\"actions decide\"><button class=\"primary\" hx-post=\"/b/{id}/start-and-run\" data-working=\"Starting…\">Start {session} and run</button>\
 <button class=\"no\" hx-post=\"/b/{id}/cancel-start\" data-working=\"…\">Cancel</button></div>",
         session = esc(&block.session),
         id = block.id,
@@ -548,17 +584,21 @@ fn output_view(block: &Block) -> String {
         String::new()
     } else if undecided {
         format!(
-            "<div class=\"actions\"><button class=\"ok\" hx-post=\"/b/{id}/release\" data-working=\"Releasing…\">Let agent read</button>\
+            "<div class=\"actions decide\"><button class=\"ok\" hx-post=\"/b/{id}/release\" data-working=\"Releasing…\">Let agent read</button>\
 <button class=\"no\" hx-post=\"/b/{id}/hide\" data-working=\"Hiding…\">Keep hidden</button></div>",
             id = block.id
         )
     } else {
         String::new()
     };
-    format!(
-        "<div class=\"label\">{label}</div><pre class=\"out{failed}\">{}</pre>{actions}",
-        esc(output)
-    )
+    let output_part = fold_part(
+        "output",
+        label,
+        output,
+        block.state,
+        &format!("<pre class=\"out{failed}\">{}</pre>", esc(output)),
+    );
+    format!("{output_part}{actions}")
 }
 
 fn what_the_agent_reads(block: &Block) -> String {
@@ -634,4 +674,113 @@ fn code_html(code: &str) -> String {
     }
     html.push_str(&esc(rest));
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(count: usize) -> String {
+        (1..=count).map(|n| format!("line {n}\n")).collect()
+    }
+
+    fn my_block(state: BlockState, code: &str, output: Option<&str>) -> Block {
+        let mut block = Block::new("nb", "sh", code, HUMAN);
+        block.state = state;
+        block.output = output.map(str::to_string);
+        block
+    }
+
+    #[test]
+    fn only_an_ended_block_starts_folded_and_only_past_ten_lines() {
+        assert!(starts_folded(&lines(11), BlockState::Finished));
+        assert!(starts_folded(&lines(11), BlockState::Failed));
+        assert!(!starts_folded(&lines(10), BlockState::Finished));
+        assert!(!starts_folded(&lines(11), BlockState::Running));
+        assert!(!starts_folded(&lines(11), BlockState::Queued));
+    }
+
+    #[test]
+    fn a_finished_block_with_eleven_output_lines_renders_its_output_folded() {
+        let block = my_block(BlockState::Finished, "seq 11", Some(&lines(11)));
+        assert!(
+            output_view(&block).starts_with(
+                "<details class=\"part\" data-fold=\"output\"><summary class=\"label\">output <span class=\"count\">· 11 lines</span></summary>"
+            ),
+            "{}",
+            output_view(&block)
+        );
+    }
+
+    #[test]
+    fn a_finished_block_with_ten_output_lines_renders_its_output_open() {
+        let block = my_block(BlockState::Finished, "seq 10", Some(&lines(10)));
+        assert!(
+            output_view(&block).starts_with(
+                "<details class=\"part\" data-fold=\"output\" open><summary class=\"label\">output <span class=\"count\">· 10 lines</span></summary>"
+            ),
+            "{}",
+            output_view(&block)
+        );
+    }
+
+    #[test]
+    fn a_running_block_shows_its_long_output_so_far_open() {
+        let block = my_block(BlockState::Running, "seq 30", Some(&lines(30)));
+        assert!(
+            output_view(&block).starts_with(
+                "<details class=\"part\" data-fold=\"output\" open><summary class=\"label\">output so far (only you see it) <span class=\"count\">· 30 lines</span></summary>"
+            ),
+            "{}",
+            output_view(&block)
+        );
+    }
+
+    #[test]
+    fn the_read_decision_stays_outside_the_folded_output() {
+        let mut block = my_block(BlockState::Finished, "seq 11", Some(&lines(11)));
+        block.author = "agent-a".to_string();
+        let html = output_view(&block);
+        let decision = html.find("Let agent read").unwrap();
+        assert!(html.find("</details>").unwrap() < decision, "{html}");
+        assert!(
+            html.contains("<div class=\"actions decide\"><button class=\"ok\""),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_script_of_one_line_folds_with_the_original_the_agent_proposed() {
+        let mut block = my_block(BlockState::Finished, "ls -l", Some("total 0\n"));
+        block.proposed_code = Some("ls".to_string());
+        block.note = Some("long listing".to_string());
+        let html = code_and_actions(&block, false);
+        assert!(
+            html.starts_with(
+                "<details class=\"part\" data-fold=\"script\" open><summary class=\"label\">script <span class=\"count\">· 1 line</span></summary>\
+<pre>ls -l</pre><div class=\"label\">the agent proposed</div><pre>ls</pre></details>\
+<div class=\"why\">Note to the agent: long listing</div>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_long_script_of_a_failed_block_starts_folded() {
+        let block = my_block(BlockState::Failed, &lines(12), Some("boom\n"));
+        assert!(
+            code_and_actions(&block, false)
+                .starts_with("<details class=\"part\" data-fold=\"script\"><summary"),
+            "{}",
+            code_and_actions(&block, false)
+        );
+    }
+
+    #[test]
+    fn a_proposed_block_shows_its_script_as_a_textarea_without_folds() {
+        let block = my_block(BlockState::Pending, &lines(12), None);
+        let html = code_and_actions(&block, false);
+        assert!(html.starts_with("<textarea"), "{html}");
+        assert!(!html.contains("<details"), "{html}");
+    }
 }
