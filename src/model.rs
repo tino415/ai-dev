@@ -91,7 +91,7 @@ pub struct SessionProposal {
     pub def: SessionDef,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockState {
     Pending,
@@ -110,7 +110,7 @@ impl BlockState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReadDecision {
     Undecided,
@@ -118,10 +118,41 @@ pub enum ReadDecision {
     Hidden,
 }
 
-#[derive(Clone, Debug)]
+pub const ONE_OFF_KEPT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Home {
+    Notebook(String),
+    OneOff,
+}
+
+impl Home {
+    pub fn is_notebook(&self, name: &str) -> bool {
+        matches!(self, Home::Notebook(notebook) if notebook == name)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RerunAsk {
+    pub by: String,
+    pub why: String,
+    pub last_run: LastRun,
+    #[serde(default)]
+    pub newer_one_offs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LastRun {
+    pub state: BlockState,
+    pub output: Option<String>,
+    pub read: ReadDecision,
+    pub hidden_input_sent: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Block {
     pub id: String,
-    pub notebook: String,
+    pub home: Home,
     pub session: String,
     pub code: String,
     pub author: String,
@@ -133,16 +164,19 @@ pub struct Block {
     pub note: Option<String>,
     pub output: Option<String>,
     pub read: ReadDecision,
+    #[serde(skip)]
     pub session_stopped: bool,
     pub hidden_input_sent: bool,
+    #[serde(skip)]
     pub release_when_done: bool,
+    pub rerun_ask: Option<RerunAsk>,
 }
 
 impl Block {
-    pub fn new(notebook: &str, session: &str, code: &str, author: &str) -> Self {
+    pub fn new(home: Home, session: &str, code: &str, author: &str) -> Self {
         Block {
             id: short_id(),
-            notebook: notebook.to_string(),
+            home,
             session: session.to_string(),
             code: code.to_string(),
             author: author.to_string(),
@@ -157,11 +191,27 @@ impl Block {
             session_stopped: false,
             hidden_input_sent: false,
             release_when_done: false,
+            rerun_ask: None,
         }
     }
 
     pub fn proposed_by_agent(&self) -> bool {
         self.author != HUMAN
+    }
+
+    pub fn notebook(&self) -> Option<&str> {
+        match &self.home {
+            Home::Notebook(name) => Some(name),
+            Home::OneOff => None,
+        }
+    }
+
+    pub fn is_in(&self, notebook: &str) -> bool {
+        self.home.is_notebook(notebook)
+    }
+
+    pub fn is_one_off(&self) -> bool {
+        self.home == Home::OneOff
     }
 
     pub fn has_the_text_of(&self, other: &Block) -> bool {
@@ -232,6 +282,8 @@ pub struct Persisted {
     pub sessions: Vec<SessionDef>,
     pub notebooks: Vec<Notebook>,
     pub passkeys: Vec<webauthn_rs::prelude::Passkey>,
+    #[serde(default)]
+    pub one_off_profile: Option<String>,
 }
 
 pub fn short_id() -> String {

@@ -76,6 +76,16 @@
       later();
       return;
     }
+    if (target.hasAttribute('data-move')) {
+      event.preventDefault();
+      const moved = document.getElementById(idOf(html));
+      const blocks = document.getElementById('blocks');
+      if (!moved || !blocks) return;
+      const above = document.getElementById((/data-below="([^"]+)"/.exec(html) || [])[1]);
+      if (above) above.after(moved);
+      else blocks.prepend(moved);
+      return;
+    }
     if (target.hasAttribute('data-append')) {
       const id = idOf(html);
       if (id && document.getElementById(id)) event.preventDefault();

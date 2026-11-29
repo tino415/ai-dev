@@ -110,7 +110,7 @@ pub const PAGE_SCRIPT: &str = include_str!("static/ai-dev.js");
 const SCRIPTS: &str = "<script src=\"/static/htmx-2.0.11.min.js\"></script>\
 <script src=\"/static/htmx-ext-sse-2.2.4.js\"></script><script src=\"/static/ai-dev.js\"></script>";
 
-const NAV: &str = "<nav><a href=\"/\">Notebooks</a><a href=\"/sessions\">Sessions</a><a href=\"/profiles\">Profiles</a>\
+const NAV: &str = "<nav><a href=\"/\">Notebooks</a><a href=\"/one-off\">One-off</a><a href=\"/sessions\">Sessions</a><a href=\"/profiles\">Profiles</a>\
 <form method=\"post\" action=\"/logout\"><button>Sign out</button></form></nav>";
 
 const FLASH: &str = "<div id=\"flash\" class=\"flash\" role=\"alert\" hidden><pre></pre><button type=\"button\">Close</button></div>";

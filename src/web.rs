@@ -22,10 +22,11 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::auth::{Auth, PASSKEY_SCRIPT};
-use crate::core::{Change, Core, VariableScope};
+use crate::core::{Change, Core, VariableScope, page_of, the_next_newer_one_off};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
 use crate::notebook_view::{self, Part, attach_line, policy_text, session_heading, toggle_label};
+use crate::one_off_view;
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
 
@@ -62,6 +63,18 @@ pub fn router(app: App) -> Router {
         .route(
             "/n/{name}/sessions/{session}/stop",
             post(stop_notebook_session),
+        )
+        .route("/one-off", get(one_off_page))
+        .route("/one-off/events", get(one_off_events))
+        .route("/one-off/block", post(add_one_off_block))
+        .route("/one-off/profile", post(set_one_off_profile))
+        .route(
+            "/one-off/sessions/{session}/start",
+            post(start_one_off_session),
+        )
+        .route(
+            "/one-off/sessions/{session}/stop",
+            post(stop_one_off_session),
         )
         .route("/b/{id}/run", post(run_block))
         .route("/b/{id}/run-and-release", post(run_and_release_block))
@@ -195,14 +208,22 @@ fn from_htmx(headers: &HeaderMap) -> bool {
 }
 
 async fn answer(app: &App, headers: &HeaderMap, notebook: &str, part: Part) -> Response {
+    answer_on(app, headers, &Home::Notebook(notebook.to_string()), part).await
+}
+
+async fn answer_on(app: &App, headers: &HeaderMap, home: &Home, part: Part) -> Response {
     if !from_htmx(headers) {
         let anchor = match &part {
             Part::Block(id) => format!("#b-{id}"),
             _ => String::new(),
         };
-        return Redirect::to(&format!("/n/{notebook}{anchor}")).into_response();
+        return Redirect::to(&format!("{}{anchor}", page_of(home))).into_response();
     }
-    Html(notebook_view::render(&app.core, notebook, part).await).into_response()
+    let html = match home {
+        Home::Notebook(notebook) => notebook_view::render(&app.core, notebook, part).await,
+        Home::OneOff => one_off_view::render(&app.core, part).await,
+    };
+    Html(html).into_response()
 }
 
 async fn even_if_the_browser_leaves<T: Send + 'static>(
@@ -310,10 +331,10 @@ async fn events_for(
         Ok(Change::NotebookLoaded { notebook: n }) if n == notebook => {
             return vec![Ok(Event::default().event("stale").data("loaded from disk"))];
         }
-        Ok(Change::BlockAdded { notebook: n, id }) if n == notebook => {
+        Ok(Change::BlockAdded { home, id }) if home.is_notebook(notebook) => {
             vec![("block-added".to_string(), Part::Block(id))]
         }
-        Ok(Change::Block { notebook: n, id }) if n == notebook => {
+        Ok(Change::Block { home, id }) if home.is_notebook(notebook) => {
             vec![(format!("b-{id}"), Part::Block(id))]
         }
         Ok(Change::Sessions) => vec![
@@ -495,6 +516,146 @@ async fn stop_notebook_session(
     Ok(answer(&app, &headers, &name, Part::Sessions).await)
 }
 
+// one-off blocks
+
+async fn one_off_page(State(app): State<App>) -> Html<String> {
+    Html(crate::html::notebook_page(
+        one_off_view::TITLE,
+        one_off_view::SUBTITLE,
+        &one_off_view::layout(&app.core).await,
+    ))
+}
+
+async fn one_off_events(
+    State(app): State<App>,
+    Query(rendered): Query<RenderedAt>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let core = Arc::clone(&app.core);
+    let changes = BroadcastStream::new(core.subscribe());
+    let missed_before_listening = if core.changes_so_far() > rendered.since {
+        vec![Ok(Event::default()
+            .event("stale")
+            .data("changed while loading"))]
+    } else {
+        Vec::new()
+    };
+    let events = changes
+        .then(move |change| {
+            let core = Arc::clone(&core);
+            async move { one_off_events_for(&core, change).await }
+        })
+        .flat_map(stream::iter);
+    Sse::new(stream::iter(missed_before_listening).chain(events)).keep_alive(KeepAlive::default())
+}
+
+async fn one_off_events_for(
+    core: &Core,
+    change: Result<Change, BroadcastStreamRecvError>,
+) -> Vec<Result<Event, Infallible>> {
+    let parts = match change {
+        Err(BroadcastStreamRecvError::Lagged(_)) => {
+            return vec![Ok(Event::default().event("stale").data("missed changes"))];
+        }
+        Ok(Change::BlockAdded {
+            home: Home::OneOff,
+            id,
+        }) => vec![
+            ("block-added".to_string(), Part::Block(id)),
+            ("kept".to_string(), Part::Kept),
+        ],
+        Ok(Change::Block {
+            home: Home::OneOff,
+            id,
+        }) if core.block(&id).is_none() => vec![
+            (format!("b-{id}"), Part::Block(id)),
+            ("kept".to_string(), Part::Kept),
+        ],
+        Ok(Change::Block {
+            home: Home::OneOff,
+            id,
+        }) => vec![(format!("b-{id}"), Part::Block(id))],
+        Ok(Change::BlockMoved {
+            home: Home::OneOff,
+            id,
+        }) => {
+            return vec![Ok(Event::default()
+                .event("block-moved")
+                .data(where_it_moved(core, &id)))];
+        }
+        Ok(Change::Sessions) => vec![
+            ("sessions".to_string(), Part::Sessions),
+            ("composer".to_string(), Part::Composer),
+            ("agents".to_string(), Part::Agents),
+        ],
+        Ok(Change::Variables) => vec![
+            ("variables".to_string(), Part::Variables),
+            ("agents".to_string(), Part::Agents),
+        ],
+        Ok(_) => vec![],
+    };
+    let mut events = Vec::new();
+    for (name, part) in parts {
+        let html = one_off_view::render(core, part).await;
+        events.push(Ok(Event::default().event(name).data(html)));
+    }
+    events
+}
+
+fn where_it_moved(core: &Core, id: &str) -> String {
+    let below = the_next_newer_one_off(&core.one_off_blocks_oldest_first(), id)
+        .map(|newer| format!(" data-below=\"b-{newer}\""))
+        .unwrap_or_default();
+    format!("<i id=\"b-{id}\"{below}></i>")
+}
+
+async fn add_one_off_block(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<AddBlockForm>,
+) -> Answer {
+    if form.code.trim().is_empty() {
+        return Err(bad("type the code to run first".into()));
+    }
+    let block = app
+        .core
+        .add_my_one_off_block(&form.session, &form.code, &form.name, &form.description)
+        .map_err(bad)?;
+    app.core.approve_run(&block.id, None, None).map_err(bad)?;
+    Ok(answer_on(&app, &headers, &Home::OneOff, Part::Composer).await)
+}
+
+async fn set_one_off_profile(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Form(form): Form<ProfileForm>,
+) -> Answer {
+    app.core
+        .set_one_off_profile(Some(form.profile))
+        .map_err(bad)?;
+    Ok(answer_on(&app, &headers, &Home::OneOff, Part::Variables).await)
+}
+
+async fn start_one_off_session(
+    State(app): State<App>,
+    Path(session): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    let core = Arc::clone(&app.core);
+    even_if_the_browser_leaves(async move { core.start_session(&session).await })
+        .await
+        .map_err(bad)?;
+    Ok(answer_on(&app, &headers, &Home::OneOff, Part::Sessions).await)
+}
+
+async fn stop_one_off_session(
+    State(app): State<App>,
+    Path(session): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
+    app.core.stop_session(&session).await;
+    Ok(answer_on(&app, &headers, &Home::OneOff, Part::Sessions).await)
+}
+
 // blocks
 
 #[derive(Deserialize)]
@@ -508,9 +669,29 @@ struct RejectForm {
     note: Option<String>,
 }
 
-async fn answer_for_block(app: &App, headers: &HeaderMap, id: &str) -> Response {
-    let notebook = app.core.block(id).map(|b| b.notebook).unwrap_or_default();
-    answer(app, headers, &notebook, Part::Block(id.to_string())).await
+fn home_of(app: &App, id: &str) -> Result<Home, Fail> {
+    app.core.block(id).map(|block| block.home).ok_or_else(|| {
+        bad(format!(
+            "this block is gone: it was removed, or it dropped as the oldest of the last {ONE_OFF_KEPT} one-off blocks"
+        ))
+    })
+}
+
+async fn taking_off_the_page(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    take_off: impl FnOnce(&Core) -> Result<(), String>,
+) -> Answer {
+    let Some(home) = app.core.block(id).map(|block| block.home) else {
+        return Ok(answer_for_block(app, headers, &Home::OneOff, id).await);
+    };
+    take_off(&app.core).map_err(bad)?;
+    Ok(answer_for_block(app, headers, &home, id).await)
+}
+
+async fn answer_for_block(app: &App, headers: &HeaderMap, home: &Home, id: &str) -> Response {
+    answer_on(app, headers, home, Part::Block(id.to_string())).await
 }
 
 async fn run_block(
@@ -519,10 +700,11 @@ async fn run_block(
     headers: HeaderMap,
     Form(form): Form<RunForm>,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core
         .approve_run(&id, form.code, form.note)
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn run_and_release_block(
@@ -531,20 +713,23 @@ async fn run_and_release_block(
     headers: HeaderMap,
     Form(form): Form<RunForm>,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core
         .approve_run_and_release(&id, form.code, form.note)
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn hold_read(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core.hold_read(&id).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn rerun_block(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core.rerun_block(&id).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 #[derive(Deserialize)]
@@ -558,11 +743,12 @@ async fn send_hidden_input(
     headers: HeaderMap,
     Form(form): Form<HiddenInputForm>,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core
         .send_hidden_input(&id, &form.value)
         .await
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn interrupt_block(
@@ -570,8 +756,9 @@ async fn interrupt_block(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core.interrupt_block(&id).await.map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn start_and_run_block(
@@ -579,12 +766,13 @@ async fn start_and_run_block(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     let core = Arc::clone(&app.core);
     let block_id = id.clone();
     even_if_the_browser_leaves(async move { core.start_and_run(&block_id).await })
         .await
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn cancel_start(
@@ -592,8 +780,9 @@ async fn cancel_start(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core.cancel_start(&id).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn reject_block(
@@ -602,8 +791,10 @@ async fn reject_block(
     headers: HeaderMap,
     Form(form): Form<RejectForm>,
 ) -> Answer {
-    app.core.reject_block(&id, form.note).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    taking_off_the_page(&app, &headers, &id, |core| {
+        core.reject_block(&id, form.note)
+    })
+    .await
 }
 
 async fn delete_block(
@@ -611,8 +802,7 @@ async fn delete_block(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
-    app.core.delete_block(&id).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    taking_off_the_page(&app, &headers, &id, |core| core.delete_block(&id)).await
 }
 
 async fn release_block(
@@ -620,17 +810,19 @@ async fn release_block(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core
         .decide_read(&id, ReadDecision::Released)
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn hide_block(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
+    let home = home_of(&app, &id)?;
     app.core
         .decide_read(&id, ReadDecision::Hidden)
         .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id).await)
+    Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
 async fn approve_join(

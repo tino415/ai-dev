@@ -28,11 +28,14 @@ const CTRL_C_ECHO_PLACEHOLDER: char = '\u{E001}';
 const ALTERNATE_SCREEN_ON: &str = "\x1b[?1049h";
 const ALTERNATE_SCREEN_OFF: &str = "\x1b[?1049l";
 const PROMPT_SETTLE: Duration = Duration::from_millis(500);
+const STOPPED_WHILE_IT_RAN: &str = "ai-dev stopped while it ran";
+const ONE_OFF_FILE: &str = "one-off.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    BlockAdded { notebook: String, id: String },
-    Block { notebook: String, id: String },
+    BlockAdded { home: Home, id: String },
+    Block { home: Home, id: String },
+    BlockMoved { home: Home, id: String },
     Sessions,
     Proposals,
     Agents { notebook: String },
@@ -106,6 +109,7 @@ pub struct Core {
     tmux: Tmux,
     state: Mutex<State>,
     session_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    one_off_file_lock: Mutex<()>,
     changes: broadcast::Sender<Change>,
     changes_sent: AtomicU64,
 }
@@ -166,6 +170,7 @@ impl Core {
             keep_the_latest_token_per_agent(notebook);
         }
         let vars: Variables = read_json(&dir.join("variables.json"))?;
+        let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
         let core = Core {
             dir: dir.to_path_buf(),
             origin: origin.trim_end_matches('/').to_string(),
@@ -173,7 +178,7 @@ impl Core {
             state: Mutex::new(State {
                 persisted,
                 vars,
-                blocks: Vec::new(),
+                blocks: one_offs_after_a_restart(one_off),
                 files: HashMap::new(),
                 last_activity: HashMap::new(),
                 proposals: Vec::new(),
@@ -181,6 +186,7 @@ impl Core {
                 running: HashMap::new(),
             }),
             session_locks: Mutex::new(HashMap::new()),
+            one_off_file_lock: Mutex::new(()),
             changes: broadcast::channel(CHANGES_BUFFERED).0,
             changes_sent: AtomicU64::new(0),
         };
@@ -211,7 +217,7 @@ impl Core {
     }
 
     pub fn block_link(&self, block: &Block) -> String {
-        format!("{}/n/{}#b-{}", self.origin, block.notebook, block.id)
+        format!("{}{}#b-{}", self.origin, page_of(&block.home), block.id)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -333,11 +339,11 @@ impl Core {
             return Err("names use a-z, 0-9, - and _".into());
         }
         let mut state = self.state();
-        let blocks_whose_buttons_follow_the_policy: Vec<(String, String)> = state
+        let blocks_whose_buttons_follow_the_policy: Vec<(Home, String)> = state
             .blocks
             .iter()
             .filter(|b| b.session == def.name && b.proposed_by_agent() && !b.state.is_dropped())
-            .map(|b| (b.notebook.clone(), b.id.clone()))
+            .map(|b| (b.home.clone(), b.id.clone()))
             .collect();
         match state
             .persisted
@@ -351,8 +357,8 @@ impl Core {
         self.save_state(&state)?;
         drop(state);
         self.notify(Change::Sessions);
-        for (notebook, id) in blocks_whose_buttons_follow_the_policy {
-            self.notify_block(&notebook, &id);
+        for (home, id) in blocks_whose_buttons_follow_the_policy {
+            self.notify(Change::Block { home, id });
         }
         Ok(())
     }
@@ -565,6 +571,29 @@ impl Core {
         self.effective_variables(profile.as_deref(), notebook)
     }
 
+    pub fn one_off_variables(&self) -> VariableSet {
+        self.effective_variables(self.one_off_profile().as_deref(), "")
+    }
+
+    fn variables_of(&self, home: &Home) -> VariableSet {
+        match home {
+            Home::Notebook(notebook) => self.notebook_variables(notebook),
+            Home::OneOff => self.one_off_variables(),
+        }
+    }
+
+    pub fn one_off_profile(&self) -> Option<String> {
+        self.state().persisted.one_off_profile.clone()
+    }
+
+    pub fn set_one_off_profile(&self, profile: Option<String>) -> Result<()> {
+        let mut state = self.state();
+        state.persisted.one_off_profile = profile.filter(|p| !p.is_empty());
+        self.save_state(&state)?;
+        self.notify(Change::Variables);
+        Ok(())
+    }
+
     pub fn create_profile(&self, name: &str) -> Result<()> {
         if !valid_name(name) {
             return Err("names use a-z, 0-9, - and _".into());
@@ -618,9 +647,23 @@ impl Core {
         self.state()
             .blocks
             .iter()
-            .filter(|b| b.notebook == notebook)
+            .filter(|b| b.is_in(notebook))
             .cloned()
             .collect()
+    }
+
+    pub fn one_off_blocks_oldest_first(&self) -> Vec<Block> {
+        self.state()
+            .blocks
+            .iter()
+            .filter(|b| b.is_one_off())
+            .cloned()
+            .collect()
+    }
+
+    pub fn agents_one_off_block_named(&self, name: &str) -> Option<Block> {
+        let state = self.state();
+        agents_one_off_named(&state, name).cloned()
     }
 
     pub fn block(&self, id: &str) -> Option<Block> {
@@ -634,7 +677,8 @@ impl Core {
         code: &str,
         author: &str,
     ) -> Result<Block> {
-        self.insert_block(notebook, session, code, author, Labels::default())
+        let home = Home::Notebook(notebook.to_string());
+        self.insert_block(home, session, code, author, Labels::default())
     }
 
     pub fn add_my_block(
@@ -645,12 +689,19 @@ impl Core {
         name: &str,
         description: &str,
     ) -> Result<Block> {
-        let labels = Labels {
-            name: unless_blank(name).map(str::to_string),
-            description: unless_blank(description).map(str::to_string),
-            why: None,
-        };
-        self.insert_block(notebook, session, code, HUMAN, labels)
+        let home = Home::Notebook(notebook.to_string());
+        self.insert_block(home, session, code, HUMAN, my_labels(name, description))
+    }
+
+    pub fn add_my_one_off_block(
+        self: &Arc<Self>,
+        session: &str,
+        code: &str,
+        name: &str,
+        description: &str,
+    ) -> Result<Block> {
+        let labels = my_labels(name, description);
+        self.insert_block(Home::OneOff, session, code, HUMAN, labels)
     }
 
     pub fn propose_block(
@@ -661,17 +712,28 @@ impl Core {
         agent: &str,
         explanation: &Explanation,
     ) -> Result<Block> {
-        let labels = Labels {
-            name: Some(required_name(explanation.name)?.to_string()),
-            description: Some(required_description(explanation.description)?),
-            why: Some(required_why(explanation.why)?),
-        };
-        self.insert_block(notebook, session, code, agent, labels)
+        let home = Home::Notebook(notebook.to_string());
+        self.insert_block(home, session, code, agent, agent_labels(explanation)?)
+    }
+
+    pub fn propose_one_off_block(
+        self: &Arc<Self>,
+        session: &str,
+        code: &str,
+        agent: &str,
+        explanation: &Explanation,
+    ) -> Result<Block> {
+        check_agent_name(agent)?;
+        if self.session(session).is_none() {
+            return Err("unknown session; pick one from list_sessions".into());
+        }
+        let labels = agent_labels(explanation)?;
+        self.insert_block(Home::OneOff, session, code, agent, labels)
     }
 
     fn insert_block(
         self: &Arc<Self>,
-        notebook: &str,
+        home: Home,
         session: &str,
         code: &str,
         author: &str,
@@ -685,18 +747,26 @@ impl Core {
             .find(|s| s.name == session)
             .map(|s| s.run_policy)
             .ok_or("unknown session")?;
-        notebook_mut(&mut state, notebook)?;
-        self.file_as_remembered(&mut state, notebook)?;
+        if let Home::Notebook(notebook) = &home {
+            notebook_mut(&mut state, notebook)?;
+            self.file_as_remembered(&mut state, notebook)?;
+        }
         if let Some(name) = &labels.name {
             check_block_name(name)?;
-            name_free_in(&state, notebook, name)?;
+            name_free_in(&state, &home, name)?;
         }
-        let entry = notebook_mut(&mut state, notebook)?;
-        let first_use = !entry.sessions.iter().any(|s| s == session);
-        if first_use {
-            entry.sessions.push(session.to_string());
-        }
-        let mut block = Block::new(notebook, session, &normalize_newlines(code), author);
+        let first_use = match &home {
+            Home::Notebook(notebook) => {
+                let entry = notebook_mut(&mut state, notebook)?;
+                let first_use = !entry.sessions.iter().any(|s| s == session);
+                if first_use {
+                    entry.sessions.push(session.to_string());
+                }
+                first_use
+            }
+            Home::OneOff => false,
+        };
+        let mut block = Block::new(home.clone(), session, &normalize_newlines(code), author);
         block.name = labels.name;
         block.description = labels
             .description
@@ -707,13 +777,20 @@ impl Core {
             block.state = BlockState::Queued;
         }
         state.blocks.push(block.clone());
+        let dropped = match home {
+            Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id),
+            Home::Notebook(_) => Vec::new(),
+        };
         self.save_state(&state)?;
-        self.save_notebook(&mut state, notebook)?;
+        self.save_notebook_of(&mut state, &home)?;
         drop(state);
-        self.notify(Change::BlockAdded {
-            notebook: notebook.to_string(),
-            id: block.id.clone(),
-        });
+        self.notify_block_added(&home, &block.id);
+        for id in dropped {
+            self.notify(Change::Block {
+                home: Home::OneOff,
+                id,
+            });
+        }
         if first_use {
             self.notify(Change::Sessions);
         }
@@ -735,7 +812,65 @@ impl Core {
         block.hidden_input_sent = false;
         block.read = ReadDecision::Undecided;
         let note = block.note.clone();
-        self.queue_run(state, id, None, note, false)
+        let home = block.home.clone();
+        if home == Home::OneOff {
+            move_to_the_top(&mut state, id);
+        }
+        self.queue_run(state, id, None, note, false)?;
+        self.notify_moved_if_one_off(&home, id);
+        Ok(())
+    }
+
+    pub fn ask_to_rerun_one_off(
+        self: &Arc<Self>,
+        name: &str,
+        agent: &str,
+        why: &str,
+    ) -> Result<Block> {
+        check_agent_name(agent)?;
+        let why = notebook_file::one_line(&required_why(why)?);
+        let mut state = self.state();
+        let block = agents_one_off_named(&state, name).ok_or_else(|| no_kept_one_off(name))?;
+        let id = block.id.clone();
+        let policy = state
+            .persisted
+            .sessions
+            .iter()
+            .find(|s| s.name == block.session)
+            .map(|s| s.run_policy);
+        let newer_one_offs = one_offs_newer_than(&state.blocks, &id);
+        let block = block_mut(&mut state, &id)?;
+        match block.state {
+            BlockState::Finished | BlockState::Failed => {}
+            BlockState::Pending => {
+                return Err("the block already waits for the owner to run it".into());
+            }
+            _ => return Err("the block is running; read it once it ends".into()),
+        }
+        block.rerun_ask = Some(RerunAsk {
+            by: agent.to_string(),
+            why,
+            last_run: LastRun {
+                state: block.state,
+                output: block.output.take(),
+                read: block.read,
+                hidden_input_sent: block.hidden_input_sent,
+            },
+            newer_one_offs,
+        });
+        block.state = BlockState::Pending;
+        block.read = ReadDecision::Undecided;
+        block.hidden_input_sent = false;
+        let note = block.note.clone();
+        move_to_the_top(&mut state, &id);
+        if policy == Some(Policy::Auto) {
+            self.queue_run(state, &id, None, note, false)?;
+        } else {
+            drop(state);
+            self.notify_block(&Home::OneOff, &id);
+        }
+        self.notify_moved_if_one_off(&Home::OneOff, &id);
+        self.block(&id).ok_or_else(|| no_kept_one_off(name))
     }
 
     pub async fn start_and_run(self: &Arc<Self>, id: &str) -> Result<()> {
@@ -760,9 +895,9 @@ impl Core {
         let mut state = self.state();
         let block = block_mut(&mut state, id)?;
         block.session_stopped = stopped;
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
         Ok(())
     }
 
@@ -819,10 +954,10 @@ impl Core {
         block.note = note.filter(|n| !n.trim().is_empty());
         block.state = BlockState::Queued;
         block.session_stopped = false;
-        let notebook = block.notebook.clone();
-        self.save_notebook(&mut state, &notebook)?;
+        let home = block.home.clone();
+        self.save_notebook_of(&mut state, &home)?;
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
         self.spawn_execution(id);
         Ok(())
     }
@@ -834,12 +969,28 @@ impl Core {
         if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
             return Err("block is not waiting for a run".into());
         }
-        block.state = BlockState::Rejected;
-        block.note = note.filter(|n| !n.trim().is_empty());
-        let notebook = block.notebook.clone();
-        self.save_notebook(&mut state, &notebook)?;
+        let note = note.filter(|n| !n.trim().is_empty());
+        let home = block.home.clone();
+        let mut moved_back = false;
+        match (&home, block.rerun_ask.take()) {
+            (_, Some(ask)) => {
+                put_the_last_run_back(block, ask.last_run);
+                block.note = note.or(block.note.take());
+                put_back_below(&mut state.blocks, id, &ask.newer_one_offs);
+                moved_back = true;
+            }
+            (Home::OneOff, None) => state.blocks.retain(|b| b.id != id),
+            (Home::Notebook(_), None) => {
+                block.state = BlockState::Rejected;
+                block.note = note;
+            }
+        }
+        self.save_notebook_of(&mut state, &home)?;
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
+        if moved_back {
+            self.notify_moved_if_one_off(&home, id);
+        }
         Ok(())
     }
 
@@ -853,6 +1004,12 @@ impl Core {
         if !matches!(block.state, BlockState::Finished | BlockState::Failed) {
             return Err("only a block that has run can be deleted".into());
         }
+        if block.is_one_off() {
+            state.blocks.retain(|b| b.id != id);
+            drop(state);
+            self.notify_block(&Home::OneOff, id);
+            return Ok(());
+        }
         block.state = BlockState::Deleted;
         block.code.clear();
         block.output = None;
@@ -863,10 +1020,10 @@ impl Core {
         block.proposed_code = None;
         block.read = ReadDecision::Undecided;
         block.hidden_input_sent = false;
-        let notebook = block.notebook.clone();
-        self.save_notebook(&mut state, &notebook)?;
+        let home = block.home.clone();
+        self.save_notebook_of(&mut state, &home)?;
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
         Ok(())
     }
 
@@ -879,9 +1036,9 @@ impl Core {
             return Err("block has no output yet".into());
         }
         block.read = decision;
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
         Ok(())
     }
 
@@ -892,17 +1049,46 @@ impl Core {
             return Err("block is not queued or running".into());
         }
         block.release_when_done = false;
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
         Ok(())
     }
 
-    fn notify_block(&self, notebook: &str, id: &str) {
+    fn notify_block(&self, home: &Home, id: &str) {
+        self.save_if_one_off(home);
         self.notify(Change::Block {
-            notebook: notebook.to_string(),
+            home: home.clone(),
             id: id.to_string(),
         });
+    }
+
+    fn notify_block_added(&self, home: &Home, id: &str) {
+        self.save_if_one_off(home);
+        self.notify(Change::BlockAdded {
+            home: home.clone(),
+            id: id.to_string(),
+        });
+    }
+
+    fn notify_moved_if_one_off(&self, home: &Home, id: &str) {
+        if *home == Home::OneOff {
+            self.notify(Change::BlockMoved {
+                home: Home::OneOff,
+                id: id.to_string(),
+            });
+        }
+    }
+
+    fn save_if_one_off(&self, home: &Home) {
+        if *home != Home::OneOff {
+            return;
+        }
+        let _one_writer = self.one_off_file_lock.lock().expect("one-off file lock");
+        let kept = self.one_off_blocks_oldest_first();
+        if let Err(error) = write_json(&self.dir.join(ONE_OFF_FILE), &kept) {
+            tracing::error!("{ONE_OFF_FILE}: {error}");
+        }
     }
 
     fn spawn_execution(self: &Arc<Self>, id: &str) {
@@ -925,10 +1111,12 @@ impl Core {
             let _ = self.set_session_stopped(id, true);
             return;
         }
-        let set = self.notebook_variables(&block.notebook);
+        let set = self.variables_of(&block.home);
         let lock = self.session_lock(&def.name);
         let _guard = lock.lock().await;
-        self.set_block_state(id, BlockState::Running);
+        if !self.start_running(id) {
+            return;
+        }
         let typing = match def.reads_a_block_as_one_command() {
             true => Typing::AsOneCommand,
             false => Typing::LineByLine,
@@ -1025,7 +1213,7 @@ impl Core {
 
     fn notify_running_block(&self, id: &str) {
         if let Some(block) = self.block(id) {
-            self.notify_block(&block.notebook, id);
+            self.notify_block(&block.home, id);
         }
     }
 
@@ -1038,9 +1226,12 @@ impl Core {
             return;
         }
         block.output = Some(output);
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify(Change::Block {
+            home,
+            id: id.to_string(),
+        });
     }
 
     fn with_hidden_inputs_masked(
@@ -1115,13 +1306,13 @@ impl Core {
         let Ok(block) = block_mut(&mut state, id) else {
             return;
         };
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         if !block.has_the_text_of(ran) {
             block.state = BlockState::Saved;
             block.output = None;
             block.release_when_done = false;
             drop(state);
-            return self.notify_block(&notebook, id);
+            return self.notify_block(&home, id);
         }
         match result {
             Ok(output) => {
@@ -1139,7 +1330,7 @@ impl Core {
             block.read = ReadDecision::Released;
         }
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
     }
 
     fn set_block_state(&self, id: &str, new_state: BlockState) {
@@ -1148,9 +1339,22 @@ impl Core {
             return;
         };
         block.state = new_state;
-        let notebook = block.notebook.clone();
+        let home = block.home.clone();
         drop(state);
-        self.notify_block(&notebook, id);
+        self.notify_block(&home, id);
+    }
+
+    fn start_running(&self, id: &str) -> bool {
+        let mut state = self.state();
+        let Ok(block) = block_mut(&mut state, id) else {
+            return false;
+        };
+        block.state = BlockState::Running;
+        block.rerun_ask = None;
+        let home = block.home.clone();
+        drop(state);
+        self.notify_block(&home, id);
+        true
     }
 
     async fn run_text(
@@ -1257,9 +1461,7 @@ impl Core {
     // agents
 
     pub fn request_join(&self, notebook: &str, agent: &str) -> Result<JoinOutcome> {
-        if !valid_name(agent) || agent == HUMAN {
-            return Err("agent names use a-z, 0-9, - and _, and are not 'human'".into());
-        }
+        check_agent_name(agent)?;
         let mut state = self.state();
         notebook_mut(&mut state, notebook)?;
         let existing = state.joins.iter_mut().find(|j| {
@@ -1424,7 +1626,7 @@ impl Core {
         let blocks: Vec<Block> = state
             .blocks
             .iter()
-            .filter(|b| b.notebook == notebook)
+            .filter(|b| b.is_in(notebook))
             .cloned()
             .collect();
         let text = notebook_file::serialize(notebook, &blocks);
@@ -1439,9 +1641,18 @@ impl Core {
         Ok(())
     }
 
+    fn save_notebook_of(&self, state: &mut State, home: &Home) -> Result<()> {
+        match home {
+            Home::Notebook(notebook) => self.save_notebook(state, notebook),
+            Home::OneOff => Ok(()),
+        }
+    }
+
     fn block_file_as_remembered(&self, state: &mut State, block_id: &str) -> Result<()> {
-        let notebook = block_mut(state, block_id)?.notebook.clone();
-        self.file_as_remembered(state, &notebook)
+        match block_mut(state, block_id)?.home.clone() {
+            Home::Notebook(notebook) => self.file_as_remembered(state, &notebook),
+            Home::OneOff => Ok(()),
+        }
     }
 
     fn file_as_remembered(&self, state: &mut State, notebook: &str) -> Result<()> {
@@ -1683,21 +1894,29 @@ fn loadable_blocks(
         state
             .blocks
             .iter()
-            .find(|b| b.notebook != notebook && b.id == saved.id)
+            .find(|b| !b.is_in(notebook) && b.id == saved.id)
     });
     match elsewhere {
         Some(block) => Err(format!(
-            "{notebook}.md: block id {} is used in notebook {}",
-            block.id, block.notebook
+            "{notebook}.md: block id {} is used in {}",
+            block.id,
+            where_it_lives(&block.home)
         )),
         None => Ok(saved),
+    }
+}
+
+fn where_it_lives(home: &Home) -> String {
+    match home {
+        Home::Notebook(notebook) => format!("notebook {notebook}"),
+        Home::OneOff => "a one-off block".to_string(),
     }
 }
 
 fn load_blocks(state: &mut State, notebook: &str, saved: Vec<notebook_file::SavedBlock>) {
     let (mut held, others): (Vec<Block>, Vec<Block>) = std::mem::take(&mut state.blocks)
         .into_iter()
-        .partition(|b| b.notebook == notebook);
+        .partition(|b| b.is_in(notebook));
     state.blocks = others;
     let file_ids: std::collections::HashSet<String> =
         saved.iter().map(|saved| saved.id.clone()).collect();
@@ -1731,7 +1950,8 @@ fn load_blocks(state: &mut State, notebook: &str, saved: Vec<notebook_file::Save
 }
 
 fn saved_block(notebook: &str, saved: notebook_file::SavedBlock) -> Block {
-    let mut block = Block::new(notebook, &saved.session, &saved.code, &saved.author);
+    let home = Home::Notebook(notebook.to_string());
+    let mut block = Block::new(home, &saved.session, &saved.code, &saved.author);
     block.id = saved.id;
     block.name = saved.name;
     block.description = saved.description;
@@ -1740,18 +1960,145 @@ fn saved_block(notebook: &str, saved: notebook_file::SavedBlock) -> Block {
     block
 }
 
-fn name_free_in(state: &State, notebook: &str, name: &str) -> Result<()> {
-    let taken = state.blocks.iter().any(|block| {
-        block.notebook == notebook
-            && !block.state.is_dropped()
-            && block.name.as_deref() == Some(name)
+fn one_offs_after_a_restart(saved: Vec<Block>) -> Vec<Block> {
+    let mut blocks = saved.clone();
+    for block in saved {
+        let Some(loaded) = blocks.iter_mut().find(|b| b.id == block.id) else {
+            continue;
+        };
+        match (block.state, loaded.rerun_ask.take()) {
+            (BlockState::Queued, Some(ask)) => {
+                put_the_last_run_back(loaded, ask.last_run);
+                put_back_below(&mut blocks, &block.id, &ask.newer_one_offs);
+            }
+            (BlockState::Queued | BlockState::Running, _) => {
+                loaded.state = BlockState::Failed;
+                loaded.output = Some(STOPPED_WHILE_IT_RAN.to_string());
+            }
+            (_, ask) => loaded.rerun_ask = ask,
+        }
+    }
+    blocks
+}
+
+fn put_the_last_run_back(block: &mut Block, last_run: LastRun) {
+    block.state = last_run.state;
+    block.output = last_run.output;
+    block.read = last_run.read;
+    block.hidden_input_sent = last_run.hidden_input_sent;
+    block.session_stopped = false;
+    block.release_when_done = false;
+}
+
+fn agents_one_off_named<'a>(state: &'a State, name: &str) -> Option<&'a Block> {
+    state.blocks.iter().find(|block| {
+        block.is_one_off() && block.proposed_by_agent() && block.name.as_deref() == Some(name)
+    })
+}
+
+fn no_kept_one_off(name: &str) -> String {
+    format!(
+        "no kept one-off block is named {name}: the owner removed it, or it dropped as the oldest of the last {ONE_OFF_KEPT}"
+    )
+}
+
+fn move_to_the_top(state: &mut State, id: &str) {
+    if let Some(at) = state.blocks.iter().position(|b| b.id == id) {
+        let block = state.blocks.remove(at);
+        state.blocks.push(block);
+    }
+}
+
+fn one_offs_newer_than(blocks: &[Block], id: &str) -> Vec<String> {
+    blocks
+        .iter()
+        .filter(|b| b.is_one_off())
+        .skip_while(|b| b.id != id)
+        .skip(1)
+        .map(|b| b.id.clone())
+        .collect()
+}
+
+fn put_back_below(blocks: &mut Vec<Block>, id: &str, newer_when_asked: &[String]) {
+    let Some(at) = blocks.iter().position(|b| b.id == id) else {
+        return;
+    };
+    let block = blocks.remove(at);
+    let place = blocks
+        .iter()
+        .position(|b| newer_when_asked.contains(&b.id))
+        .unwrap_or(blocks.len());
+    blocks.insert(place, block);
+}
+
+pub fn the_next_newer_one_off(blocks_oldest_first: &[Block], id: &str) -> Option<String> {
+    blocks_oldest_first
+        .iter()
+        .skip_while(|b| b.id != id)
+        .nth(1)
+        .map(|b| b.id.clone())
+}
+
+fn drop_the_oldest_one_offs_past_the_kept(state: &mut State, just_added: &str) -> Vec<String> {
+    let kept = state.blocks.iter().filter(|b| b.is_one_off()).count();
+    let dropped: Vec<String> = state
+        .blocks
+        .iter()
+        .filter(|b| b.is_one_off() && b.id != just_added)
+        .filter(|b| !matches!(b.state, BlockState::Queued | BlockState::Running))
+        .take(kept.saturating_sub(ONE_OFF_KEPT))
+        .map(|b| b.id.clone())
+        .collect();
+    state.blocks.retain(|b| !dropped.contains(&b.id));
+    dropped
+}
+
+fn name_free_in(state: &State, home: &Home, name: &str) -> Result<()> {
+    let holder = state.blocks.iter().find(|block| {
+        block.home == *home && !block.state.is_dropped() && block.name.as_deref() == Some(name)
     });
-    if taken {
-        return Err(format!(
+    match (holder, home) {
+        (None, _) => Ok(()),
+        (Some(_), Home::Notebook(_)) => Err(format!(
             "name {name} is taken in this notebook, pick another"
-        ));
+        )),
+        (Some(holder), Home::OneOff) if holder.proposed_by_agent() => Err(format!(
+            "name {name} is taken by a kept one-off block; pick another, or ask to rerun that one"
+        )),
+        (Some(_), Home::OneOff) => Err(format!(
+            "name {name} is taken by a kept one-off block; pick another"
+        )),
+    }
+}
+
+fn my_labels(name: &str, description: &str) -> Labels {
+    Labels {
+        name: unless_blank(name).map(str::to_string),
+        description: unless_blank(description).map(str::to_string),
+        why: None,
+    }
+}
+
+fn agent_labels(explanation: &Explanation) -> Result<Labels> {
+    Ok(Labels {
+        name: Some(required_name(explanation.name)?.to_string()),
+        description: Some(required_description(explanation.description)?),
+        why: Some(required_why(explanation.why)?),
+    })
+}
+
+fn check_agent_name(agent: &str) -> Result<()> {
+    if !valid_name(agent) || agent == HUMAN {
+        return Err("agent names use a-z, 0-9, - and _, and are not 'human'".into());
     }
     Ok(())
+}
+
+pub fn page_of(home: &Home) -> String {
+    match home {
+        Home::Notebook(notebook) => format!("/n/{notebook}"),
+        Home::OneOff => "/one-off".to_string(),
+    }
 }
 
 fn required_name(name: &str) -> Result<&str> {

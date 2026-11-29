@@ -468,6 +468,26 @@ impl Agent {
             .unwrap_or_else(|| panic!("{proposed}"))
             .to_string()
     }
+
+    async fn propose_one_off(&self, code: &str, explained: &Explained<'_>) -> String {
+        let proposed = self
+            .call(
+                "propose_one_off_block",
+                json!({
+                    "agent": "agent-a",
+                    "session": "sh",
+                    "code": code,
+                    "name": explained.name,
+                    "description": explained.description,
+                    "why": explained.why,
+                }),
+            )
+            .await;
+        proposed["block_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{proposed}"))
+            .to_string()
+    }
 }
 
 async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
@@ -1451,4 +1471,121 @@ async fn screenshots_of_an_agent_block_run_and_let_read() {
     )
     .await;
     ui.screenshot(&server, "notebook-agent-read").await;
+}
+
+async fn open_live_one_off_page(ui: &Ui, server: &Server) {
+    ui.open(&server.url("/one-off")).await;
+    ui.wait_until(
+        "the one-off page listens for changes",
+        "document.documentElement.dataset.live === 'open'",
+    )
+    .await;
+    let _: bool = ui.eval("window.neverReloaded = true").await;
+}
+
+struct RerunAskOnTop {
+    asked: String,
+    newer: String,
+}
+
+async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent) -> RerunAskOnTop {
+    let asked = agent
+        .propose_one_off(
+            "echo disk-$((40 + 2))-percent-full",
+            &Explained {
+                name: "disk-usage",
+                description: "Prints how full the disk is.",
+                why: "to see how full the disk is",
+            },
+        )
+        .await;
+    let block = format!("#b-{asked}");
+    ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
+    ui.wait_until(
+        "the block says the agent read it",
+        &format!("document.querySelector('{block} .state')?.innerText === 'ran · agent read'"),
+    )
+    .await;
+    let newer = agent
+        .propose_one_off(
+            "uptime",
+            &Explained {
+                name: "load",
+                description: "Prints the load.",
+                why: "to see the load",
+            },
+        )
+        .await;
+    ui.wait_until(
+        "the newer block shows at the top",
+        &format!("document.getElementById('blocks').firstElementChild?.id === 'b-{newer}'"),
+    )
+    .await;
+    agent
+        .call(
+            "rerun_one_off_block",
+            json!({ "agent": "agent-a", "name": "disk-usage", "why": "to see if it filled up" }),
+        )
+        .await;
+    ui.wait_until(
+        "the asked block moves to the top and shows the ask above its last output",
+        &format!(
+            "document.getElementById('blocks').firstElementChild?.id === 'b-{asked}' \
+             && document.querySelector('{block} .state')?.innerText === 'asks to run again' \
+             && document.querySelector('{block} .why')?.innerText === 'Why (run again): to see if it filled up' \
+             && document.querySelector('{block} pre.out')?.innerText.includes('disk-42-percent-full')"
+        ),
+    )
+    .await;
+    RerunAskOnTop { asked, newer }
+}
+
+#[tokio::test]
+async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_puts_it_back() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_one_off_page(&ui, &server).await;
+
+    let RerunAskOnTop { asked, newer } =
+        a_one_off_block_run_read_and_asked_to_run_again(&ui, &agent).await;
+    ui.click(&format!("#b-{asked} button.no")).await;
+
+    ui.wait_until(
+        "the block is back to ran below the newer one, its output kept",
+        &format!(
+            "document.querySelector('#b-{asked} .state')?.innerText === 'ran · agent read' \
+             && document.querySelector('#b-{asked} pre.out')?.innerText.includes('disk-42-percent-full') \
+             && [...document.querySelectorAll('#blocks > .block')].map(b => b.id).join() === 'b-{newer},b-{asked}'"
+        ),
+    )
+    .await;
+    let read = agent
+        .call("read_one_off_block", json!({ "name": "disk-usage" }))
+        .await;
+    assert_eq!(
+        read["output"]["text"].as_str().unwrap_or_default().trim(),
+        "disk-42-percent-full",
+        "{read}"
+    );
+    assert_never_reloaded(&ui).await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_one_off() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_one_off_page(&ui, &server).await;
+
+    a_one_off_block_run_read_and_asked_to_run_again(&ui, &agent).await;
+
+    ui.screenshot(&server, "one-off").await;
 }

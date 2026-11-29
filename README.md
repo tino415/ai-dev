@@ -32,7 +32,8 @@ The NixOS module (`services.ai-dev`) writes a random agent token once under `/va
 
 The MCP endpoint is `/mcp`, with `Authorization: Bearer <agent token>`, the contents of the token file.
 Until the file exists the endpoint refuses every call. Tools: `join_notebook`,
-`list_notebooks`, `list_sessions`, `list_variables`, `propose_session`, `propose_block`, `read_block`.
+`list_notebooks`, `list_sessions`, `list_variables`, `propose_session`, `propose_block`, `read_block`,
+and for one-off blocks `propose_one_off_block`, `read_one_off_block`, `rerun_one_off_block`.
 
 An agent calls `join_notebook` and gets a link; after you admit it in the notebook page, calling
 `join_notebook` again returns a notebook token that every other tool takes. Tokens last until revoked;
@@ -53,6 +54,22 @@ block down to its head and description; a button that waits on you, such as "Let
 A script or output over 10 lines starts folded once its block finished or failed. A block waiting for its
 run, proposed or from the notebook file, does not fold. "Fold all" folds every other block, "Unfold all"
 opens every block and part. Folds are kept per block in this browser, not on the server.
+
+## One-off
+
+The One-off page holds blocks outside any notebook, newest at the top, and keeps the last 100: a new block
+drops the oldest one that is not queued or running, with its output. The page holds more than 100 only when
+too few blocks are idle to drop. Reject and Delete take a block off the page at once.
+
+Any agent with the agent token proposes one with `propose_one_off_block(agent, session, code, name,
+description, why)`, with no join; `agent` is a label it gives itself. The session is a saved one from
+`list_sessions`. A name is used once among the kept blocks. `read_one_off_block(name)` reads an agent's block
+by name, its output only after "Let agent read"; a block you wrote reads as removed.
+`rerun_one_off_block(agent, name, why)` asks to run a block that has run again: the block moves to the top,
+shows the why and the last run's output above its code, and waits for Run; Reject puts the last run back and
+returns the block to its place. Run again from the page moves a block to the top too. The session's run
+and read policies apply as in a notebook. Variables come from the profile picked on the page, and
+`list_variables` with no token lists them.
 
 ## Test
 
@@ -85,6 +102,10 @@ holds, an id with more than letters, digits, `-` and `_`, a name used twice, or 
 `-` and `_` within 40 characters is not loaded, nor is a file that went missing: the notebook
 keeps its blocks and ai-dev does not write that file until it is fixed. Creating a notebook whose file exists
 loads that file.
+
+`$AI_DEV_HOME/one-off.json` (mode 0600) holds the kept one-off blocks with their masked output, written on
+every change to one. After a restart a block that was queued or running loads as failed, with the output
+`ai-dev stopped while it ran`.
 
 Variable values, including secrets,
 are in `variables.json` (mode 0600). Secret values are filled in when a block runs and masked in output;
