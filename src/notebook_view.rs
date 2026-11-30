@@ -385,7 +385,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     } else {
         String::new()
     };
-    let fold = if matches!(block.state, BlockState::Pending | BlockState::Saved) {
+    let fold = if block.state == BlockState::Pending {
         ""
     } else {
         "<button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button>"
@@ -842,5 +842,26 @@ mod tests {
         let html = code_and_actions(&block, false);
         assert!(html.starts_with("<textarea"), "{html}");
         assert!(!html.contains("<details"), "{html}");
+    }
+
+    fn rendered(state: BlockState) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path(), "http://localhost:7471", "aidev-test-view").unwrap();
+        block_view(1, &core, &my_block(state, "echo hi", None))
+    }
+
+    #[test]
+    fn a_block_from_the_notebook_file_has_a_fold_button() {
+        let html = rendered(BlockState::Saved);
+        assert!(
+            html.contains("<button type=\"button\" class=\"bfold\""),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn a_proposed_block_has_no_fold_button() {
+        let html = rendered(BlockState::Pending);
+        assert!(!html.contains("class=\"bfold\""), "{html}");
     }
 }

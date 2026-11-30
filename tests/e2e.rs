@@ -1317,6 +1317,68 @@ async fn fold_all_leaves_a_proposed_block_open_and_unfold_all_opens_a_long_outpu
 }
 
 #[tokio::test]
+async fn fold_all_folds_a_block_from_the_notebook_file_and_it_stays_folded_after_a_reload() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    std::fs::write(
+        server.dir.path().join("notebooks").join("nb.md"),
+        "# nb\n\nDescription: Greets from the file.\n```sh session=sh author=human id=fromfile\necho from-file\n```\n",
+    )
+    .unwrap();
+    open_live_notebook(&ui, &server, "nb").await;
+    let saved = "#b-fromfile";
+    ui.wait_until(
+        "the saved block shows",
+        &shown(&format!("{saved} textarea")),
+    )
+    .await;
+    let token = agent.join(&ui, "nb", "agent-a").await;
+    let proposed = format!(
+        "#b-{}",
+        agent.propose(&token, "echo later", "runs later").await
+    );
+    ui.wait_until(
+        "the proposed block arrived",
+        &shown(&format!("{proposed} textarea")),
+    )
+    .await;
+
+    ui.click(".foldall [data-all=shut]").await;
+    let saved_folded = format!(
+        "document.querySelector('{saved}').classList.contains('shut') && {} && {} && {}",
+        shown(&format!("{saved} .what")),
+        hidden(&format!("{saved} textarea")),
+        hidden(&format!("{saved} .actions"))
+    );
+    ui.wait_until(
+        "the saved block folds to its head and description and the proposed one stays open",
+        &format!(
+            "{saved_folded} && !document.querySelector('{proposed}').classList.contains('shut') && {}",
+            shown(&format!("{proposed} textarea"))
+        ),
+    )
+    .await;
+
+    reload_live_notebook(&ui).await;
+    ui.wait_until("the saved block is folded after a reload", &saved_folded)
+        .await;
+
+    ui.click(".foldall [data-all=open]").await;
+    ui.wait_until(
+        "the saved block opens",
+        &format!(
+            "!document.querySelector('{saved}').classList.contains('shut') && {}",
+            shown(&format!("{saved} textarea"))
+        ),
+    )
+    .await;
+}
+
+#[tokio::test]
 #[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
 async fn screenshots_of_folded_blocks() {
     let _one = ONE_BROWSER_AT_A_TIME
