@@ -50,10 +50,12 @@ connected agent.
 ## Folds
 
 A block's script and output each fold under their label, and the ▸/▾ in a block's head folds the whole
-block down to its head and description; a button that waits on you, such as "Let agent read", stays in view.
-A script or output over 10 lines starts folded once its block finished or failed. A block waiting for its
-run, proposed or from the notebook file, does not fold. "Fold all" folds every other block, "Unfold all"
-opens every block and part. Folds are kept per block in this browser, not on the server.
+block down to its head and description; the read decision of a ran block, such as "Let agent read", stays in
+view. A script or output over 10 lines starts folded once its block finished or failed. A block from the
+notebook file folds as a whole and hides every button with its script: Run, "Run and let read", Reject and
+the note; unfold it to run it. Its script has no fold of its own.
+A block an agent proposed does not fold, so it stays in view to review. "Fold all" folds every other block,
+"Unfold all" opens every block and part. Folds are kept per block in this browser, not on the server.
 
 ## One-off
 
