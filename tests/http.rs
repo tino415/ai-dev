@@ -318,7 +318,7 @@ async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
 }
 
 #[tokio::test]
-async fn a_second_reject_of_a_one_off_block_answers_its_empty_place() {
+async fn a_second_reject_of_a_one_off_block_answers_it_unchanged() {
     let s = server().await;
     s.core
         .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
@@ -347,17 +347,11 @@ async fn a_second_reject_of_a_one_off_block_answers_its_empty_place() {
         (first.status().as_u16(), second.status().as_u16()),
         (200, 200)
     );
-    assert_eq!(
-        second.text().await.unwrap(),
-        format!(
-            "<div id=\"b-{id}\" data-guard data-v=\"{}\" sse-swap=\"b-{id}\" hx-target=\"this\" hx-swap=\"outerHTML\" hidden></div>",
-            s.core.changes_so_far()
-        )
-    );
+    assert_eq!(second.text().await.unwrap(), first.text().await.unwrap());
 }
 
 #[tokio::test]
-async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun() {
+async fn a_one_off_block_rejected_with_a_reason_gives_the_agent_the_reason() {
     let s = server().await;
     s.core
         .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
@@ -369,8 +363,52 @@ async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun(
             .1,
     );
     s.core
-        .reject_block(proposed["block_id"].as_str().unwrap(), None)
+        .reject_block(
+            proposed["block_id"].as_str().unwrap(),
+            Some("use the prod session".into()),
+        )
         .unwrap();
+
+    let rejected = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
+    let refused = Server::tool_text(&s.call_tool(Some(&s.static_token), rerun.0, rerun.1).await.1);
+
+    assert_eq!(
+        (&rejected["state"], &rejected["note"]),
+        (&json!("rejected"), &json!("use the prod session"))
+    );
+    assert_eq!(
+        refused["error"],
+        "the owner rejected one-off block load: use the prod session"
+    );
+}
+
+#[tokio::test]
+async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun() {
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset(
+            "sh",
+            Preset::Bash,
+            "bash --norc",
+            &[],
+        ))
+        .unwrap();
+    s.core.start_session("sh").await.unwrap();
+    let [propose, read, rerun] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+            .await
+            .1,
+    );
+    let id = proposed["block_id"].as_str().unwrap();
+    s.core.approve_run(id, None, None).unwrap();
+    for _ in 0..100 {
+        if s.core.block(id).unwrap().state == BlockState::Finished {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    s.core.delete_block(id).unwrap();
 
     let removed = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
     let refused = Server::tool_text(&s.call_tool(Some(&s.static_token), rerun.0, rerun.1).await.1);

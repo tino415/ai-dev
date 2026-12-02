@@ -1651,3 +1651,41 @@ async fn screenshots_of_one_off() {
 
     ui.screenshot(&server, "one-off").await;
 }
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_one_off_rejected() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    open_live_one_off_page(&ui, &server).await;
+    let rejected = agent
+        .propose_one_off(
+            "psql -c 'select count(*) from orders'",
+            &Explained {
+                name: "orders",
+                description: "Counts the orders.",
+                why: "to see how many orders came in",
+            },
+        )
+        .await;
+    let block = format!("#b-{rejected}");
+
+    ui.type_into(&format!("{block} input[name=note]"), "use the prod session")
+        .await;
+    ui.click(&format!("{block} button.no")).await;
+    ui.wait_until(
+        "the block stays on the page, marked rejected, with its reason",
+        &format!(
+            "document.querySelector('{block}')?.classList.contains('rejected') \
+             && document.querySelector('{block} .state')?.innerText === 'rejected' \
+             && document.querySelector('{block} .reason')?.innerText.includes('use the prod session')"
+        ),
+    )
+    .await;
+
+    ui.screenshot(&server, "one-off-rejected").await;
+}

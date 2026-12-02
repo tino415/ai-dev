@@ -42,6 +42,10 @@ table.vars td:nth-child(3) { text-align: right; }
 .block { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 16px; overflow: hidden; }
 .block.agent { border-left: 4px solid var(--agent); }
 .block.me { border-left: 4px solid var(--me); }
+.block.rejected { border-left: 4px solid var(--muted); background: var(--bg); }
+.block.rejected .bhead, .block.rejected .what, .block.rejected .why, .block.rejected pre, .block.rejected summary { color: var(--muted); }
+.block.rejected pre { text-decoration: line-through; }
+.block.rejected .reason { color: var(--ink); font-weight: 600; }
 .bhead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--line); }
 .who { font-weight: 600; }
 .agent .who { color: var(--agent); }
