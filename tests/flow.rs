@@ -1619,3 +1619,36 @@ async fn a_secret_is_masked_in_the_one_off_file() {
     assert!(file.contains("echo {{token}}"), "{file}");
     assert!(!file.contains("s3cr3t-value"), "{file}");
 }
+
+#[tokio::test]
+async fn a_rejected_twin_stays_out_of_reach_once_its_successor_is_deleted() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let rejected = propose_one_off(&h.core, "load", "true").unwrap();
+    h.core
+        .reject_block(&rejected.id, Some("use replica".into()))
+        .unwrap();
+    let successor = one_off_that_ran(&h.core, "load", "true").await;
+
+    h.core.delete_block(&successor.id).unwrap();
+
+    assert!(h.core.agents_one_off_block_named("load").is_none());
+    assert_eq!(one_off_ids(&h.core), [rejected.id]);
+}
+
+#[tokio::test]
+async fn a_second_reject_with_a_note_gives_the_rejected_block_that_note() {
+    let h = harness();
+    saved_bash_session(&h.core, "sh");
+    let rejected = propose_one_off(&h.core, "load", "true").unwrap();
+    h.core.reject_block(&rejected.id, None).unwrap();
+
+    h.core
+        .reject_block(&rejected.id, Some("use the prod session".into()))
+        .unwrap();
+
+    assert_eq!(
+        h.core.block(&rejected.id).unwrap().note.as_deref(),
+        Some("use the prod session")
+    );
+}

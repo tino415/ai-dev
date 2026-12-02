@@ -1682,7 +1682,7 @@ async fn screenshots_of_one_off_rejected() {
         &format!(
             "document.querySelector('{block}')?.classList.contains('rejected') \
              && document.querySelector('{block} .state')?.innerText === 'rejected' \
-             && document.querySelector('{block} .reason')?.innerText.includes('use the prod session')"
+             && document.querySelector('{block} .reason')?.innerText === 'Note to the agent: use the prod session'"
         ),
     )
     .await;
