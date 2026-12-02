@@ -677,16 +677,16 @@ fn home_of(app: &App, id: &str) -> Result<Home, Fail> {
     })
 }
 
-async fn taking_off_the_page(
+async fn answering_the_block_or_its_place(
     app: &App,
     headers: &HeaderMap,
     id: &str,
-    take_off: impl FnOnce(&Core) -> Result<(), String>,
+    act: impl FnOnce(&Core) -> Result<(), String>,
 ) -> Answer {
     let Some(home) = app.core.block(id).map(|block| block.home) else {
         return Ok(answer_for_block(app, headers, &Home::OneOff, id).await);
     };
-    take_off(&app.core).map_err(bad)?;
+    act(&app.core).map_err(bad)?;
     Ok(answer_for_block(app, headers, &home, id).await)
 }
 
@@ -791,7 +791,7 @@ async fn reject_block(
     headers: HeaderMap,
     Form(form): Form<RejectForm>,
 ) -> Answer {
-    taking_off_the_page(&app, &headers, &id, |core| {
+    answering_the_block_or_its_place(&app, &headers, &id, |core| {
         core.reject_block(&id, form.note)
     })
     .await
@@ -802,7 +802,7 @@ async fn delete_block(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Answer {
-    taking_off_the_page(&app, &headers, &id, |core| core.delete_block(&id)).await
+    answering_the_block_or_its_place(&app, &headers, &id, |core| core.delete_block(&id)).await
 }
 
 async fn release_block(

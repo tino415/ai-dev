@@ -170,6 +170,8 @@ pub struct Block {
     #[serde(skip)]
     pub release_when_done: bool,
     pub rerun_ask: Option<RerunAsk>,
+    #[serde(default)]
+    pub superseded: bool,
 }
 
 impl Block {
@@ -192,6 +194,7 @@ impl Block {
             hidden_input_sent: false,
             release_when_done: false,
             rerun_ask: None,
+            superseded: false,
         }
     }
 

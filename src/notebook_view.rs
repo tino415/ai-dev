@@ -347,7 +347,8 @@ fn block_live(id: &str, version: u64) -> String {
 
 pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     let live = block_live(&block.id, version);
-    if block.state.is_dropped() {
+    let rejected_one_off = block.is_one_off() && block.state == BlockState::Rejected;
+    if block.state.is_dropped() && !rejected_one_off {
         return format!("<div {live} hidden></div>");
     }
     let by_agent = block.proposed_by_agent();
@@ -391,9 +392,10 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
         "<button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button>"
     };
     format!(
-        "<div class=\"block {side}\" {live}><div class=\"bhead\">{fold}{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
+        "<div class=\"block {side}{rejected}\" {live}><div class=\"bhead\">{fold}{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
 <span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
+        rejected = if rejected_one_off { " rejected" } else { "" },
         who = if by_agent {
             esc(&block.author)
         } else {
@@ -431,6 +433,7 @@ fn state_badge(block: &Block) -> (&'static str, String) {
         }
         BlockState::Pending => ("s-proposed", "proposed".to_string()),
         BlockState::Saved => ("s-draft", "from the notebook file".to_string()),
+        BlockState::Rejected => ("s-draft", "rejected".to_string()),
         BlockState::Queued | BlockState::Running if block.release_when_done => (
             "s-proposed",
             format!("{} · agent reads when done", state_word(block.state)),
@@ -494,12 +497,27 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
             )
         })
         .unwrap_or_default();
+    let note_class = if block.state == BlockState::Rejected {
+        "why reason"
+    } else {
+        "why"
+    };
     let note = block
         .note
         .as_ref()
-        .map(|note| format!("<div class=\"why\">Note to the agent: {}</div>", esc(note)))
+        .map(|note| {
+            format!(
+                "<div class=\"{note_class}\">Note to the agent: {}</div>",
+                esc(note)
+            )
+        })
         .unwrap_or_default();
-    let rerun = if matches!(block.state, BlockState::Finished | BlockState::Failed) {
+    let rerun = if block.state == BlockState::Rejected {
+        format!(
+            "<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from the one-off page?\" data-working=\"Deleting…\">Delete</button></div>",
+            id = block.id,
+        )
+    } else if matches!(block.state, BlockState::Finished | BlockState::Failed) {
         format!(
             "<div class=\"actions\"><button hx-post=\"/b/{id}/rerun\" data-working=\"Running…\">Run again</button>\
 <button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from {page}? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>",
@@ -652,6 +670,10 @@ fn how_the_agent_reads(block: &Block) -> String {
 fn what_the_agent_reads(block: &Block) -> String {
     match (block.state, block.read, &block.output) {
         (BlockState::Pending | BlockState::Saved, _, _) => "waiting for you to run it".to_string(),
+        (BlockState::Rejected, _, _) if block.note.is_some() => {
+            "rejected, with your note".to_string()
+        }
+        (BlockState::Rejected, _, _) => "rejected".to_string(),
         (BlockState::Queued | BlockState::Running, _, _) => {
             format!("{:?}, no output yet", block.state).to_lowercase()
         }

@@ -776,6 +776,9 @@ impl Core {
         if auto {
             block.state = BlockState::Queued;
         }
+        if let (Home::OneOff, Some(name)) = (&home, &block.name) {
+            supersede_rejected_one_offs_named(&mut state, name);
+        }
         state.blocks.push(block.clone());
         let dropped = match home {
             Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id),
@@ -842,6 +845,7 @@ impl Core {
         let block = block_mut(&mut state, &id)?;
         match block.state {
             BlockState::Finished | BlockState::Failed => {}
+            BlockState::Rejected => return Err(rejected_one_off(name, block.note.as_deref())),
             BlockState::Pending => {
                 return Err("the block already waits for the owner to run it".into());
             }
@@ -966,21 +970,26 @@ impl Core {
         let mut state = self.state();
         self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
+        let note = note.filter(|n| !n.trim().is_empty());
+        if block.is_one_off() && block.state == BlockState::Rejected {
+            return match note {
+                Some(note) => self.change_the_reason(state, id, note),
+                None => Ok(()),
+            };
+        }
         if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
             return Err("block is not waiting for a run".into());
         }
-        let note = note.filter(|n| !n.trim().is_empty());
         let home = block.home.clone();
         let mut moved_back = false;
-        match (&home, block.rerun_ask.take()) {
-            (_, Some(ask)) => {
+        match block.rerun_ask.take() {
+            Some(ask) => {
                 put_the_last_run_back(block, ask.last_run);
                 block.note = note.or(block.note.take());
                 put_back_below(&mut state.blocks, id, &ask.newer_one_offs);
                 moved_back = true;
             }
-            (Home::OneOff, None) => state.blocks.retain(|b| b.id != id),
-            (Home::Notebook(_), None) => {
+            None => {
                 block.state = BlockState::Rejected;
                 block.note = note;
             }
@@ -994,6 +1003,19 @@ impl Core {
         Ok(())
     }
 
+    fn change_the_reason(
+        &self,
+        mut state: MutexGuard<'_, State>,
+        id: &str,
+        note: String,
+    ) -> Result<()> {
+        block_mut(&mut state, id)?.note = Some(note);
+        self.save_notebook_of(&mut state, &Home::OneOff)?;
+        drop(state);
+        self.notify_block(&Home::OneOff, id);
+        Ok(())
+    }
+
     pub fn delete_block(&self, id: &str) -> Result<()> {
         let mut state = self.state();
         if block_mut(&mut state, id)?.state == BlockState::Deleted {
@@ -1001,7 +1023,8 @@ impl Core {
         }
         self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
-        if !matches!(block.state, BlockState::Finished | BlockState::Failed) {
+        let rejected_one_off = block.is_one_off() && block.state == BlockState::Rejected;
+        if !(rejected_one_off || matches!(block.state, BlockState::Finished | BlockState::Failed)) {
             return Err("only a block that has run can be deleted".into());
         }
         if block.is_one_off() {
@@ -1991,15 +2014,34 @@ fn put_the_last_run_back(block: &mut Block, last_run: LastRun) {
 }
 
 fn agents_one_off_named<'a>(state: &'a State, name: &str) -> Option<&'a Block> {
-    state.blocks.iter().find(|block| {
-        block.is_one_off() && block.proposed_by_agent() && block.name.as_deref() == Some(name)
+    state.blocks.iter().rfind(|block| {
+        block.is_one_off()
+            && block.proposed_by_agent()
+            && !block.superseded
+            && block.name.as_deref() == Some(name)
     })
+}
+
+fn supersede_rejected_one_offs_named(state: &mut State, name: &str) {
+    state
+        .blocks
+        .iter_mut()
+        .filter(|block| block.is_one_off() && block.state == BlockState::Rejected)
+        .filter(|block| block.name.as_deref() == Some(name))
+        .for_each(|block| block.superseded = true);
 }
 
 fn no_kept_one_off(name: &str) -> String {
     format!(
         "no kept one-off block is named {name}: the owner removed it, or it dropped as the oldest of the last {ONE_OFF_KEPT}"
     )
+}
+
+fn rejected_one_off(name: &str, note: Option<&str>) -> String {
+    match note {
+        Some(note) => format!("the owner rejected one-off block {name}: {note}"),
+        None => format!("the owner rejected one-off block {name}"),
+    }
 }
 
 fn move_to_the_top(state: &mut State, id: &str) {

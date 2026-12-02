@@ -284,7 +284,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Ask the owner to run a kept one-off block again, by its name, instead of proposing a twin. The ask shows above the block with your why; read it again with read_one_off_block after the owner says it ran."
+        description = "Ask the owner to run a kept one-off block again, by its name, instead of proposing a twin. The ask shows above the block with your why; read it again with read_one_off_block after the owner says it ran. A block the owner rejected cannot run again: propose a new one, under the same name if you like."
     )]
     async fn rerun_one_off_block(&self, Parameters(args): Parameters<RerunOneOffArgs>) -> String {
         reply(
