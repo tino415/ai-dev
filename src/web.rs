@@ -25,7 +25,9 @@ use crate::auth::{Auth, PASSKEY_SCRIPT};
 use crate::core::{Change, Core, VariableScope, page_of, the_next_newer_one_off};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
-use crate::notebook_view::{self, Part, attach_line, policy_text, session_heading, toggle_label};
+use crate::notebook_view::{
+    self, Part, attach_line, policy_text, preset_name, session_heading, toggle_label,
+};
 use crate::one_off_view;
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
@@ -94,7 +96,7 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{name}/start", post(start_session))
         .route("/sessions/{name}/stop", post(stop_session))
         .route("/sessions/{name}/delete", post(delete_session))
-        .route("/sessions/{name}/policy", post(update_session))
+        .route("/sessions/{name}/settings", post(update_session))
         .route("/sessions/{name}/terminal", get(terminal_page))
         .route("/sessions/{name}/terminal/socket", get(terminal_socket))
         .route("/proposals/{id}/start", post(start_proposal))
@@ -849,40 +851,107 @@ async fn deny_join(State(app): State<App>, Path(id): Path<String>, headers: Head
 
 // sessions
 
-async fn sessions_page(State(app): State<App>) -> Html<String> {
+#[derive(Deserialize)]
+struct CopyFrom {
+    copy: Option<String>,
+}
+
+async fn sessions_page(State(app): State<App>, Query(copy_from): Query<CopyFrom>) -> Html<String> {
     let rows: String = app
         .core
         .sessions()
         .await
         .iter()
-        .map(|(def, running)| {
-            let (toggle, working) = toggle_label(*running);
-            format!(
-                "<div class=\"session\"><div>{heading}\
-<div class=\"policy\">{status} · {policy} · start: <code>{start}</code></div>{attach}\
-<form method=\"post\" action=\"/sessions/{n}/policy\" class=\"row policy\">run <select name=\"run_policy\">{run}</select> \
+        .map(|(def, running)| session_row(&app.core, def, *running))
+        .collect();
+    let copied = copy_from.copy.and_then(|name| app.core.session(&name));
+    let body = format!(
+        "{proposals}<div class=\"panel\"><h2>Sessions</h2>{rows}</div>{new_session}",
+        proposals = session_proposals(&app.core),
+        new_session = new_session_panel(copied.as_ref()),
+    );
+    Html(page("Sessions", &body))
+}
+
+fn session_row(core: &Core, def: &SessionDef, running: bool) -> String {
+    let (toggle, working) = toggle_label(running);
+    format!(
+        "<div class=\"session\"><div>{heading}\
+<div class=\"policy\">{status} · {policy}</div>{attach}\
+<form method=\"post\" action=\"/sessions/{n}/settings\" class=\"settings\">\
+<div class=\"commands\"><label>start command</label>\
+<input name=\"start_command\" value=\"{start}\">\
+<label>setup commands, one per line</label>\
+<textarea name=\"setup_commands\" rows=\"{setup_rows}\">{setup}</textarea>{next_start_note}</div>\
+<div class=\"row policy\">run <select name=\"run_policy\">{run}</select> \
 read <select name=\"read_policy\">{read}</select> idle minutes <input name=\"idle_minutes\" size=\"4\" value=\"{idle}\"> \
 block seconds <input name=\"block_seconds\" size=\"4\" value=\"{block}\" placeholder=\"none\"> \
-profile <input name=\"profile\" size=\"8\" value=\"{profile}\"><button data-working=\"Saving…\">Save</button></form></div>\
+profile <input name=\"profile\" size=\"8\" value=\"{profile}\"><button data-working=\"Saving…\">Save</button></div></form></div>\
 <div class=\"row\"><form method=\"post\" action=\"/sessions/{n}/{toggle}\"><button data-working=\"{working}\">{toggle}</button></form>\
+<form method=\"get\" action=\"/sessions\"><input type=\"hidden\" name=\"copy\" value=\"{n}\"><button>copy</button></form>\
 <form method=\"post\" action=\"/sessions/{n}/delete\"><button class=\"no\" data-working=\"Deleting…\">delete</button></form></div></div>",
-                heading = session_heading(def, *running),
-                attach = attach_line(&app.core, def, *running),
-                n = esc(&def.name),
-                status = if *running { "running" } else { "stopped" },
-                policy = policy_text(def),
-                start = esc(&def.start_command),
-                run = policy_options(def.run_policy),
-                read = policy_options(def.read_policy),
-                idle = def.idle_timeout_secs / 60,
-                block = def.block_timeout_secs.map(|secs| secs.to_string()).unwrap_or_default(),
-                profile = esc(&def.profile.clone().unwrap_or_default()),
-            )
+        heading = session_heading(def, running),
+        attach = attach_line(core, def, running),
+        n = esc(&def.name),
+        status = if running { "running" } else { "stopped" },
+        policy = policy_text(def),
+        start = esc(&def.start_command),
+        setup = esc(&def.setup_commands.join("\n")),
+        setup_rows = def.setup_commands.len().max(1),
+        next_start_note = if running {
+            "<div class=\"policy\">start and setup apply on the next start</div>"
+        } else {
+            ""
+        },
+        run = policy_options(def.run_policy),
+        read = policy_options(def.read_policy),
+        idle = def.idle_timeout_secs / 60,
+        block = def
+            .block_timeout_secs
+            .map(|secs| secs.to_string())
+            .unwrap_or_default(),
+        profile = esc(&def.profile.clone().unwrap_or_default()),
+    )
+}
+
+fn new_session_panel(copied: Option<&SessionDef>) -> String {
+    let preset = copied.map(preset_name).unwrap_or_default();
+    let presets: String = ["bash", "iex", "psql", "mysql"]
+        .iter()
+        .map(|name| {
+            let selected = if *name == preset { " selected" } else { "" };
+            format!("<option{selected}>{name}</option>")
         })
         .collect();
-    let proposals: String = app
-        .core
-        .proposals()
+    let (copy_line, autofocus) = match copied {
+        Some(def) => (
+            format!(
+                "<div class=\"policy\">copy of <b>{}</b></div>",
+                esc(&def.name)
+            ),
+            " autofocus",
+        ),
+        None => (String::new(), ""),
+    };
+    let setup_lines = copied
+        .map(|def| def.setup_commands.as_slice())
+        .unwrap_or_default();
+    format!(
+        "<div class=\"panel\" id=\"new\"><h2>New session</h2><form method=\"post\" action=\"/sessions\" class=\"stack\">{copy_line}\
+<div class=\"row\"><input name=\"name\" placeholder=\"name\" required{autofocus}> <select name=\"preset\">{presets}</select></div>\
+<input name=\"start_command\" placeholder=\"start command, e.g. kubectl exec -it pod -- iex\" value=\"{start}\">\
+<textarea name=\"setup_commands\" placeholder=\"setup commands, one per line\" rows=\"{setup_rows}\">{setup}</textarea>\
+<div><button class=\"ok\" data-working=\"Creating…\">Create</button></div></form></div>",
+        start = esc(copied
+            .map(|def| def.start_command.as_str())
+            .unwrap_or_default()),
+        setup = esc(&setup_lines.join("\n")),
+        setup_rows = setup_lines.len().max(2),
+    )
+}
+
+fn session_proposals(core: &Core) -> String {
+    core.proposals()
         .iter()
         .map(|p| {
             format!(
@@ -900,17 +969,7 @@ profile <input name=\"profile\" size=\"8\" value=\"{profile}\"><button data-work
                 id = p.id
             )
         })
-        .collect();
-    let body = format!(
-        "{proposals}<div class=\"panel\"><h2>Sessions</h2>{rows}</div>\
-<div class=\"panel\"><h2>New session</h2><form method=\"post\" action=\"/sessions\" class=\"stack\">\
-<div class=\"row\"><input name=\"name\" placeholder=\"name\" required> <select name=\"preset\"><option>bash</option><option>iex</option>\
-<option>psql</option><option>mysql</option></select></div>\
-<input name=\"start_command\" placeholder=\"start command, e.g. kubectl exec -it pod -- iex\">\
-<textarea name=\"setup_commands\" placeholder=\"setup commands, one per line\"></textarea>\
-<div><button class=\"ok\" data-working=\"Creating…\">Create</button></div></form></div>"
-    );
-    Html(page("Sessions", &body))
+        .collect()
 }
 
 fn policy_options(current: Policy) -> String {
@@ -934,13 +993,7 @@ struct NewSessionForm {
 
 async fn create_session(State(app): State<App>, Form(form): Form<NewSessionForm>) -> Done {
     let preset = Preset::parse(&form.preset).ok_or_else(|| bad("unknown preset".into()))?;
-    let setup: Vec<String> = form
-        .setup_commands
-        .unwrap_or_default()
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect();
+    let setup = setup_lines(form.setup_commands.as_deref().unwrap_or_default());
     let def = SessionDef::from_preset(
         &form.name,
         preset,
@@ -973,7 +1026,9 @@ async fn delete_session(State(app): State<App>, Path(name): Path<String>) -> Don
 }
 
 #[derive(Deserialize)]
-struct PolicyForm {
+struct SettingsForm {
+    start_command: Option<String>,
+    setup_commands: Option<String>,
     run_policy: String,
     read_policy: String,
     idle_minutes: u64,
@@ -984,12 +1039,18 @@ struct PolicyForm {
 async fn update_session(
     State(app): State<App>,
     Path(name): Path<String>,
-    Form(form): Form<PolicyForm>,
+    Form(form): Form<SettingsForm>,
 ) -> Done {
     let mut def = app
         .core
         .session(&name)
         .ok_or_else(|| bad("unknown session".into()))?;
+    if let Some(start_command) = form.start_command {
+        def.start_command = start_command;
+    }
+    if let Some(setup_commands) = &form.setup_commands {
+        def.setup_commands = setup_lines(setup_commands);
+    }
     def.run_policy = parse_policy(&form.run_policy);
     def.read_policy = parse_policy(&form.read_policy);
     def.idle_timeout_secs = form.idle_minutes.max(1) * 60;
@@ -999,6 +1060,13 @@ async fn update_session(
     def.profile = form.profile.filter(|p| !p.is_empty());
     app.core.save_session(def).map_err(bad)?;
     Ok(Redirect::to("/sessions"))
+}
+
+fn setup_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn parse_block_seconds(text: &str) -> Result<Option<u64>, Fail> {
