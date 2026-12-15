@@ -246,6 +246,19 @@ impl Ui {
         .await
     }
 
+    async fn fill(&self, selector: &str, text: &str) {
+        self.wait_until(
+            &format!("{selector} is there"),
+            &format!("!!document.querySelector({selector:?})"),
+        )
+        .await;
+        let _: bool = self
+            .eval(&format!(
+                "(() => {{ document.querySelector({selector:?}).value = {text:?}; return true; }})()"
+            ))
+            .await;
+    }
+
     async fn post_from_the_page(&self, path: &str, form: &str) {
         let status: u16 = self
             .eval(&format!(
@@ -525,6 +538,202 @@ async fn a_session_started_under_the_units_path_keeps_running_while_notebooks_op
         "sh is not running: {}",
         ui.text("body").await
     );
+}
+
+struct Commands<'a> {
+    preset: &'a str,
+    start: &'a str,
+    setup: &'a str,
+}
+
+async fn create_session_with_commands(
+    ui: &Ui,
+    server: &Server,
+    name: &str,
+    commands: &Commands<'_>,
+) {
+    ui.open(&server.url("/sessions")).await;
+    ui.fill("#new [name=name]", name).await;
+    ui.fill("#new [name=preset]", commands.preset).await;
+    ui.fill("#new [name=start_command]", commands.start).await;
+    ui.fill("#new [name=setup_commands]", commands.setup).await;
+    ui.click("#new button").await;
+    ui.wait_until(
+        &format!("{name} is listed"),
+        &format!("document.querySelector('{}')", settings_form(name)),
+    )
+    .await;
+}
+
+fn settings_form(session: &str) -> String {
+    format!("form[action=\"/sessions/{session}/settings\"]")
+}
+
+async fn saved_commands(ui: &Ui, session: &str) -> (String, String) {
+    let form = settings_form(session);
+    (
+        ui.value(&format!("{form} [name=start_command]")).await,
+        ui.value(&format!("{form} [name=setup_commands]")).await,
+    )
+}
+
+async fn wait_for_the_page_to_reload(ui: &Ui, what: &str) {
+    ui.wait_until(
+        what,
+        "window.neverReloaded !== true && document.readyState === 'complete'",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let dir = server.dir.path();
+    let start = format!("cd {}", dir.display());
+    let form = settings_form("sh");
+    assert_eq!(
+        ui.text(&format!("{form} .commands .policy")).await,
+        "start and setup apply on the next start"
+    );
+
+    ui.fill(&format!("{form} [name=start_command]"), &start)
+        .await;
+    ui.fill(
+        &format!("{form} [name=setup_commands]"),
+        "touch setup-one\ntouch setup-two",
+    )
+    .await;
+    let _: bool = ui.eval("window.neverReloaded = true").await;
+    ui.click(&format!("{form} button")).await;
+    wait_for_the_page_to_reload(&ui, "the settings saved").await;
+    ui.open(&server.url("/sessions")).await;
+
+    assert_eq!(
+        saved_commands(&ui, "sh").await,
+        (start, "touch setup-one\ntouch setup-two".to_string())
+    );
+    assert!(!dir.join("setup-one").exists());
+
+    ui.click("form[action=\"/sessions/sh/stop\"] button").await;
+    ui.click("form[action=\"/sessions/sh/start\"] button").await;
+    ui.wait_until(
+        "sh runs again",
+        "document.querySelector('form[action=\"/sessions/sh/stop\"]')",
+    )
+    .await;
+    assert!(dir.join("setup-one").exists());
+    assert!(dir.join("setup-two").exists());
+}
+
+#[tokio::test]
+async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let commands = Commands {
+        preset: "psql",
+        start: "psql \"$TEST_DATABASE_URL\"",
+        setup: "\\pset pager off\n\\timing on",
+    };
+    create_session_with_commands(&ui, &server, "sh", &commands).await;
+
+    ui.click("form[method=get]:has(input[value=sh]) button")
+        .await;
+    ui.wait_until("the copy opened", "location.search === '?copy=sh'")
+        .await;
+
+    let at: String = ui.eval("location.pathname + location.search").await;
+    assert_eq!(at, "/sessions?copy=sh");
+    assert_eq!(ui.text("#new .policy").await, "copy of sh");
+    assert_eq!(ui.value("#new [name=name]").await, "");
+    let focused: String = ui.eval("document.activeElement.name ?? ''").await;
+    assert_eq!(focused, "name");
+    assert_eq!(ui.value("#new [name=preset]").await, "psql");
+    assert_eq!(ui.value("#new [name=start_command]").await, commands.start);
+    assert_eq!(ui.value("#new [name=setup_commands]").await, commands.setup);
+
+    ui.type_into("#new [name=name]", "sh2").await;
+    ui.click("#new button").await;
+    ui.wait_until(
+        "sh2 is listed",
+        &format!("document.querySelector('{}')", settings_form("sh2")),
+    )
+    .await;
+
+    assert_eq!(
+        saved_commands(&ui, "sh2").await,
+        (commands.start.to_string(), commands.setup.to_string())
+    );
+    assert_eq!(
+        ui.text(".session:has(form[action=\"/sessions/sh2/settings\"]) .kind")
+            .await,
+        "preset psql"
+    );
+}
+
+#[tokio::test]
+async fn a_settings_post_without_start_and_setup_keeps_both() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let commands = Commands {
+        preset: "bash",
+        start: "cd /srv",
+        setup: "set -o pipefail\nexport PAGER=cat",
+    };
+    create_session_with_commands(&ui, &server, "sh", &commands).await;
+
+    ui.post_from_the_page(
+        "/sessions/sh/settings",
+        "run_policy=auto&read_policy=auto&idle_minutes=30",
+    )
+    .await;
+    ui.open(&server.url("/sessions")).await;
+
+    assert_eq!(
+        ui.value(&format!("{} [name=run_policy]", settings_form("sh")))
+            .await,
+        "auto"
+    );
+    assert_eq!(
+        saved_commands(&ui, "sh").await,
+        (commands.start.to_string(), commands.setup.to_string())
+    );
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_sessions() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    create_session_with_commands(
+        &ui,
+        &server,
+        "prod-iex",
+        &Commands {
+            preset: "iex",
+            start: "kubectl --context prod -n shop exec -it deploy/shop -- bin/shop remote",
+            setup: "alias Shop.Repo\nimport Ecto.Query",
+        },
+    )
+    .await;
+
+    ui.screenshot(&server, "sessions").await;
+
+    ui.click("form[method=get]:has(input[value=prod-iex]) button")
+        .await;
+    ui.wait_until("the copy opened", "location.search === '?copy=prod-iex'")
+        .await;
+    ui.screenshot(&server, "sessions-copy").await;
 }
 
 #[tokio::test]
@@ -1027,7 +1236,7 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
     assert!(!on_my_block);
 
     ui.post_from_the_page(
-        "/sessions/sh/policy",
+        "/sessions/sh/settings",
         "run_policy=ask&read_policy=auto&idle_minutes=30",
     )
     .await;

@@ -28,6 +28,10 @@ footer.meta { margin-top: 2rem; padding: 8px 16px; border-top: 1px solid var(--l
 .session { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); gap: 8px; }
 .session:first-of-type { border-top: 0; }
 .session b { font-family: ui-monospace, monospace; font-size: 14px; }
+.session > div:first-child { flex: 1; min-width: 0; }
+.commands { display: grid; gap: 6px; margin-top: 8px; }
+.commands label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.commands input, .commands textarea { width: 100%; font-family: ui-monospace, monospace; }
 .kind { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--code); color: var(--muted); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--me); display: inline-block; margin-right: 6px; }
 .dot.off { background: var(--muted); }

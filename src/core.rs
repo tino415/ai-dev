@@ -404,7 +404,7 @@ impl Core {
     }
 
     async fn run_start_sequence(&self, def: &SessionDef, set: &VariableSet) -> Result<()> {
-        if !def.start_command.is_empty() {
+        if !def.start_command.trim().is_empty() {
             let command = vars::render(&def.start_command, set)?;
             self.tmux.type_lines(&def.name, &command).await?;
         }
