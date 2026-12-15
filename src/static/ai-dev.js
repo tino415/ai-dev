@@ -118,7 +118,9 @@
   document.addEventListener('htmx:afterRequest', (event) => { restore(event.detail.elt); later(); });
   document.addEventListener('htmx:responseError', (event) => showError(event.detail.xhr.responseText || event.detail.xhr.statusText));
   document.addEventListener('htmx:sendError', () => showError('the server did not answer'));
-  document.addEventListener('submit', (event) => working(event.submitter));
+  document.addEventListener('submit', (event) => {
+    if (event.target.method === 'post') working(event.submitter);
+  });
 
   document.addEventListener('pointerdown', (event) => { pointerIn = event.target; }, true);
   for (const name of ['pointerup', 'pointercancel']) {

@@ -595,12 +595,9 @@ async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start()
     let dir = server.dir.path();
     let start = format!("cd {}", dir.display());
     let form = settings_form("sh");
-    assert!(
-        ui.text(&form)
-            .await
-            .contains("start and setup apply on the next start"),
-        "{}",
-        ui.text(&form).await
+    assert_eq!(
+        ui.text(&format!("{form} .commands .policy")).await,
+        "start and setup apply on the next start"
     );
 
     ui.fill(&format!("{form} [name=start_command]"), &start)
@@ -672,10 +669,10 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
         saved_commands(&ui, "sh2").await,
         (commands.start.to_string(), commands.setup.to_string())
     );
-    assert!(
+    assert_eq!(
         ui.text(".session:has(form[action=\"/sessions/sh2/settings\"]) .kind")
-            .await
-            .contains("preset psql")
+            .await,
+        "preset psql"
     );
 }
 
