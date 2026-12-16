@@ -137,17 +137,17 @@ impl Marker {
             .replace("{tail}", &self.tail)
     }
 
+    fn start(&self) -> String {
+        format!("{}START_{}", self.head, self.tail)
+    }
+
     fn block_as_one_command(&self, code: &str, typed: &str) -> String {
         let delimiter = format!("{}BLOCK_{}", self.head, self.tail);
         format!(
-            "trap \"trap - URG; {typed}; kill -INT \\$\\$\" URG; eval \"$(cat <<'{delimiter}'\n{code}\n{delimiter}\n{}",
-            last_line_of_one_command(typed)
+            "printf '%s%s\\n' '{}START_' '{}'; trap \"trap - URG; {typed}; kill -INT \\$\\$\" URG; eval \"$(cat <<'{delimiter}'\n{code}\n{delimiter}\n)\"; trap - URG; {typed}",
+            self.head, self.tail
         )
     }
-}
-
-fn last_line_of_one_command(typed: &str) -> String {
-    format!(")\"; trap - URG; {typed}")
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -1743,7 +1743,13 @@ fn clean_output(raw: &str, marker: &Marker, typed: &str, typing: Typing, ended: 
     let text = strip_terminal_escapes(&without_full_screen_drawings(raw));
     let all_lines: Vec<&str> = text.lines().collect();
     let lines = match typing {
-        Typing::AsOneCommand => after_the_echo_of_one_command(&all_lines, typed),
+        Typing::AsOneCommand => {
+            let start = marker.start();
+            match all_lines.iter().position(|line| line.contains(&start)) {
+                Some(index) => &all_lines[index + 1..],
+                None => &[][..],
+            }
+        }
         Typing::LineByLine => &all_lines,
     };
     let echoed_after_the_prompt = match ended {
@@ -1855,14 +1861,6 @@ fn with_hidden_values_masked(text: &str, hidden: &[HiddenInput]) -> String {
     values.into_iter().fold(text.to_string(), |masked, value| {
         masked.replace(value, "***")
     })
-}
-
-fn after_the_echo_of_one_command<'a, 'b>(lines: &'a [&'b str], typed: &str) -> &'a [&'b str] {
-    let last_line = last_line_of_one_command(typed);
-    match lines.iter().rposition(|line| line.contains(&last_line)) {
-        Some(index) => &lines[index + 1..],
-        None => lines,
-    }
 }
 
 fn without_typed_ahead_echo<'a>(line: &'a str, typed: &str) -> Option<Cow<'a, str>> {
