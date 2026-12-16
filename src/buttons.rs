@@ -105,14 +105,14 @@ pub fn render(core: &Core) -> Result<String> {
             .is_some_and(|b| matches!(b.state, BlockState::Queued | BlockState::Running));
         let action = if busy {
             format!(
-                r##"<span hx-get="/buttons" hx-select="#button-{session}--{name}" hx-trigger="every 1s" hx-target="closest article" hx-swap="outerHTML">Running…</span>"##
+                r##"<span hx-get="/buttons" hx-select="[id='button-{session}~{name}']" hx-trigger="every 1s" hx-target="closest article" hx-swap="outerHTML">Running…</span>"##
             )
         } else {
             format!(
                 r#"<form method="post" action="/buttons/{session}/{name}/run"><button class="primary" data-working="Running…">Run</button></form>"#
             )
         };
-        write!(html,r#"<article class="panel" id="button-{session}--{name}"><div class="row"><strong>{name}</strong>{action}</div><p>{}</p><details><summary>Script</summary><pre>{}</pre></details>{}</article>"#,esc(&button.description),esc(&button.script),output(run)).unwrap();
+        write!(html,r#"<article class="panel" id="button-{session}~{name}"><div class="row"><strong>{name}</strong>{action}</div><p>{}</p><details><summary>Script</summary><pre>{}</pre></details>{}</article>"#,esc(&button.description),esc(&button.script),output(run)).unwrap();
     }
     if html.is_empty() {
         html.push_str(

@@ -43,7 +43,10 @@ Connect to `/mcp` with the agent bearer token. Use `list_sessions()` to choose a
 
 ## Blocks
 
-Home shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
+Open a row to see its script, actions and output at `/b/<id>`. On wide screens the list stays beside it.
+Use the session chips to narrow the list or choose **+ New block** to write your own.
+
+Blocks shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
 hyphens or underscores. Rejecting a block frees its name. Run again moves a block to the top.
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
 or Run and let read to release the result as soon as the command ends.

@@ -174,7 +174,7 @@ impl Core {
     }
 
     pub fn block_link(&self, block: &Block) -> String {
-        format!("{}{}#b-{}", self.origin, page_of(&block.home), block.id)
+        format!("{}/b/{}", self.origin, block.id)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -1458,14 +1458,6 @@ fn put_back_below(blocks: &mut Vec<Block>, id: &str, newer_when_asked: &[String]
     blocks.insert(place, block);
 }
 
-pub fn the_next_newer_one_off(blocks_oldest_first: &[Block], id: &str) -> Option<String> {
-    blocks_oldest_first
-        .iter()
-        .skip_while(|b| b.id != id)
-        .nth(1)
-        .map(|b| b.id.clone())
-}
-
 fn drop_the_oldest_one_offs_past_the_kept(state: &mut State, just_added: &str) -> Vec<String> {
     let kept = state.blocks.iter().filter(|b| b.is_one_off()).count();
     let dropped: Vec<String> = state
@@ -1517,13 +1509,6 @@ fn check_agent_name(agent: &str) -> Result<()> {
         return Err("agent names use a-z, 0-9, - and _, and are not 'human'".into());
     }
     Ok(())
-}
-
-pub fn page_of(home: &Home) -> String {
-    match home {
-        Home::OneOff => "/".to_string(),
-        Home::Button => "/buttons".into(),
-    }
 }
 
 fn required_name(name: &str) -> Result<&str> {
