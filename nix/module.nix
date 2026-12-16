@@ -10,7 +10,7 @@ let
 in
 {
   options.services.ai-dev = {
-    enable = lib.mkEnableOption "the ai-dev debug notebook";
+    enable = lib.mkEnableOption "the ai-dev service";
 
     rev = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -26,7 +26,7 @@ in
 
     user = lib.mkOption {
       type = lib.types.str;
-      description = "The user whose systemd manager runs ai-dev, and whose home holds the notebooks.";
+      description = "The user whose systemd manager runs ai-dev and whose home holds its data.";
     };
 
     agentUser = lib.mkOption {
