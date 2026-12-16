@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod buttons;
 pub mod core;
 pub mod html;
 pub mod mcp;

@@ -122,6 +122,7 @@ pub const ONE_OFF_KEPT: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Home {
+    Button,
     Notebook(String),
     OneOff,
 }
@@ -175,6 +176,9 @@ pub struct Block {
 }
 
 impl Block {
+    pub fn is_button(&self, session: &str, name: &str) -> bool {
+        self.home == Home::Button && self.session == session && self.name.as_deref() == Some(name)
+    }
     pub fn new(home: Home, session: &str, code: &str, author: &str) -> Self {
         Block {
             id: short_id(),
@@ -205,7 +209,7 @@ impl Block {
     pub fn notebook(&self) -> Option<&str> {
         match &self.home {
             Home::Notebook(name) => Some(name),
-            Home::OneOff => None,
+            Home::OneOff | Home::Button => None,
         }
     }
 

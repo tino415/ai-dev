@@ -160,3 +160,18 @@ keyboard, which keeps the key row in reach there; iOS ignores that and covers it
 attached client, so the session does not idle out meanwhile. Secrets show unmasked there, as in `tmux attach`; no
 agent reads this channel. The page talks to a tmux client the server runs under a PTY, over a WebSocket that needs
 the passkey login and refuses a page from any origin but `AI_DEV_ORIGIN`.
+
+## Buttons
+
+Put a text file in `$AI_DEV_HOME/buttons/<session>/`. For example, `buttons/sh/hello.sh` could contain
+
+```sh
+# Says hello
+echo hello
+```
+
+Open Buttons with the session running. Run reads the file again and types it into that session
+with its profile variables filled in. The file needs no executable bit. Edit the file to change
+the script. The name before the first dot must be a unique block name in that folder.
+Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)
+and take no space in the list of 100 blocks.

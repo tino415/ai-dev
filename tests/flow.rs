@@ -1652,3 +1652,80 @@ async fn a_second_reject_with_a_note_gives_the_rejected_block_that_note() {
         Some("use the prod session")
     );
 }
+
+#[tokio::test]
+async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let folder = h.dir.path().join("buttons/sh");
+    std::fs::create_dir(&folder).unwrap();
+    let script = folder.join("hello");
+    std::fs::write(&script, "# Says hello\necho hello\n").unwrap();
+    let listed = ai_dev::buttons::list(&h.core).unwrap();
+    assert_eq!(listed[0].session, "sh");
+    assert_eq!(listed[0].description, "Says hello");
+    let id = h.core.run_button("sh", "hello").await.unwrap();
+    let block = wait_for(&h.core, &id, BlockState::Finished).await;
+    assert_eq!(block.output.as_deref(), Some("hello"));
+    assert!(h.core.one_off_blocks_oldest_first().is_empty());
+    assert!(h.core.agents_one_off_block_named("hello").is_none());
+    assert!(h.core.rerun_block(&id).is_err());
+    h.core.create_profile("test").unwrap();
+    h.core
+        .set_variable(
+            ai_dev::core::VariableScope::Profile("test".into()),
+            "name",
+            "updated",
+            false,
+        )
+        .unwrap();
+    let mut def = h.core.session("sh").unwrap();
+    def.profile = Some("test".into());
+    h.core.save_session(def).unwrap();
+    std::fs::write(&script, "( echo {{name}} )\n").unwrap();
+    let second = h.core.run_button("sh", "hello").await.unwrap();
+    wait_for(&h.core, &second, BlockState::Finished).await;
+    assert!(h.core.block(&id).is_none());
+    let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
+    assert_eq!(
+        reopened
+            .button_run("sh", "hello")
+            .unwrap()
+            .output
+            .as_deref(),
+        Some("updated")
+    );
+    assert_eq!(
+        h.dir
+            .path()
+            .join("buttons.json")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    std::fs::write(folder.join("hello.sh"), "echo duplicate").unwrap();
+    assert!(h.core.run_button("sh", "hello").await.is_err());
+}
+
+#[test]
+fn buttons_explain_empty_and_invalid_folders() {
+    let h = harness();
+    assert_eq!(
+        ai_dev::buttons::render(&h.core).unwrap(),
+        "No buttons yet. A file in buttons/&lt;session&gt;/ is a button of that session."
+    );
+    std::fs::create_dir(h.dir.path().join("buttons/missing")).unwrap();
+    h.core
+        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    std::fs::create_dir(h.dir.path().join("buttons/sh")).unwrap();
+    std::fs::write(h.dir.path().join("buttons/sh/invalid name"), "echo no").unwrap();
+    let page = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(page.contains("no session named missing"));
+    assert!(page.contains("invalid name is not a valid block name"));
+    assert!(!page.contains("<button"));
+}

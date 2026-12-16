@@ -30,6 +30,7 @@ const ALTERNATE_SCREEN_OFF: &str = "\x1b[?1049l";
 const PROMPT_SETTLE: Duration = Duration::from_millis(500);
 const STOPPED_WHILE_IT_RAN: &str = "ai-dev stopped while it ran";
 const ONE_OFF_FILE: &str = "one-off.json";
+const BUTTON_FILE: &str = "buttons.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -165,12 +166,15 @@ pub fn hash_token(token: &str) -> String {
 impl Core {
     pub fn open(dir: &Path, origin: &str, tmux_socket: &str) -> Result<Arc<Core>> {
         create_private_dir(&dir.join("notebooks"))?;
+        create_private_dir(&dir.join("buttons"))?;
         let mut persisted: Persisted = read_json(&dir.join("state.json"))?;
         for notebook in persisted.notebooks.iter_mut() {
             keep_the_latest_token_per_agent(notebook);
         }
         let vars: Variables = read_json(&dir.join("variables.json"))?;
         let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
+        let mut blocks = one_offs_after_a_restart(one_off);
+        blocks.extend(one_offs_after_a_restart(read_json(&dir.join(BUTTON_FILE))?));
         let core = Core {
             dir: dir.to_path_buf(),
             origin: origin.trim_end_matches('/').to_string(),
@@ -178,7 +182,7 @@ impl Core {
             state: Mutex::new(State {
                 persisted,
                 vars,
-                blocks: one_offs_after_a_restart(one_off),
+                blocks,
                 files: HashMap::new(),
                 last_activity: HashMap::new(),
                 proposals: Vec::new(),
@@ -575,8 +579,14 @@ impl Core {
         self.effective_variables(self.one_off_profile().as_deref(), "")
     }
 
-    fn variables_of(&self, home: &Home) -> VariableSet {
-        match home {
+    fn variables_of(&self, block: &Block) -> VariableSet {
+        match &block.home {
+            Home::Button => self.effective_variables(
+                self.session(&block.session)
+                    .and_then(|d| d.profile)
+                    .as_deref(),
+                "",
+            ),
             Home::Notebook(notebook) => self.notebook_variables(notebook),
             Home::OneOff => self.one_off_variables(),
         }
@@ -764,7 +774,7 @@ impl Core {
                 }
                 first_use
             }
-            Home::OneOff => false,
+            Home::OneOff | Home::Button => false,
         };
         let mut block = Block::new(home.clone(), session, &normalize_newlines(code), author);
         block.name = labels.name;
@@ -782,7 +792,7 @@ impl Core {
         state.blocks.push(block.clone());
         let dropped = match home {
             Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id),
-            Home::Notebook(_) => Vec::new(),
+            Home::Notebook(_) | Home::Button => Vec::new(),
         };
         self.save_state(&state)?;
         self.save_notebook_of(&mut state, &home)?;
@@ -807,6 +817,9 @@ impl Core {
         let mut state = self.state();
         self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
+        if block.home == Home::Button {
+            return Err("Run this file from Buttons".into());
+        }
         if !matches!(block.state, BlockState::Finished | BlockState::Failed) {
             return Err("block has not finished".into());
         }
@@ -1079,7 +1092,7 @@ impl Core {
     }
 
     fn notify_block(&self, home: &Home, id: &str) {
-        self.save_if_one_off(home);
+        self.save_runs(home);
         self.notify(Change::Block {
             home: home.clone(),
             id: id.to_string(),
@@ -1087,7 +1100,7 @@ impl Core {
     }
 
     fn notify_block_added(&self, home: &Home, id: &str) {
-        self.save_if_one_off(home);
+        self.save_runs(home);
         self.notify(Change::BlockAdded {
             home: home.clone(),
             id: id.to_string(),
@@ -1103,14 +1116,22 @@ impl Core {
         }
     }
 
-    fn save_if_one_off(&self, home: &Home) {
-        if *home != Home::OneOff {
-            return;
-        }
-        let _one_writer = self.one_off_file_lock.lock().expect("one-off file lock");
-        let kept = self.one_off_blocks_oldest_first();
-        if let Err(error) = write_json(&self.dir.join(ONE_OFF_FILE), &kept) {
-            tracing::error!("{ONE_OFF_FILE}: {error}");
+    fn save_runs(&self, home: &Home) {
+        let file = match home {
+            Home::Notebook(_) => return,
+            Home::OneOff => ONE_OFF_FILE,
+            Home::Button => BUTTON_FILE,
+        };
+        let _one_writer = self.one_off_file_lock.lock().expect("run file lock");
+        let kept: Vec<_> = self
+            .state()
+            .blocks
+            .iter()
+            .filter(|b| b.home == *home)
+            .cloned()
+            .collect();
+        if let Err(error) = write_json(&self.dir.join(file), &kept) {
+            tracing::error!("{file}: {error}");
         }
     }
 
@@ -1134,7 +1155,7 @@ impl Core {
             let _ = self.set_session_stopped(id, true);
             return;
         }
-        let set = self.variables_of(&block.home);
+        let set = self.variables_of(&block);
         let lock = self.session_lock(&def.name);
         let _guard = lock.lock().await;
         if !self.start_running(id) {
@@ -1667,14 +1688,14 @@ impl Core {
     fn save_notebook_of(&self, state: &mut State, home: &Home) -> Result<()> {
         match home {
             Home::Notebook(notebook) => self.save_notebook(state, notebook),
-            Home::OneOff => Ok(()),
+            Home::OneOff | Home::Button => Ok(()),
         }
     }
 
     fn block_file_as_remembered(&self, state: &mut State, block_id: &str) -> Result<()> {
         match block_mut(state, block_id)?.home.clone() {
             Home::Notebook(notebook) => self.file_as_remembered(state, &notebook),
-            Home::OneOff => Ok(()),
+            Home::OneOff | Home::Button => Ok(()),
         }
     }
 
@@ -1931,6 +1952,7 @@ fn where_it_lives(home: &Home) -> String {
     match home {
         Home::Notebook(notebook) => format!("notebook {notebook}"),
         Home::OneOff => "a one-off block".to_string(),
+        Home::Button => "a button".into(),
     }
 }
 
@@ -2099,6 +2121,7 @@ fn name_free_in(state: &State, home: &Home, name: &str) -> Result<()> {
     });
     match (holder, home) {
         (None, _) => Ok(()),
+        (Some(_), Home::Button) => Err("duplicate button".into()),
         (Some(_), Home::Notebook(_)) => Err(format!(
             "name {name} is taken in this notebook, pick another"
         )),
@@ -2138,6 +2161,7 @@ pub fn page_of(home: &Home) -> String {
     match home {
         Home::Notebook(notebook) => format!("/n/{notebook}"),
         Home::OneOff => "/one-off".to_string(),
+        Home::Button => "/buttons".into(),
     }
 }
 
@@ -2294,5 +2318,42 @@ mod tests {
             output,
             "before\n‹full-screen program, screen not kept›\nafter"
         );
+    }
+}
+
+impl Core {
+    pub fn button_run(&self, session: &str, name: &str) -> Option<Block> {
+        self.state()
+            .blocks
+            .iter()
+            .find(|b| b.is_button(session, name))
+            .cloned()
+    }
+
+    pub async fn run_button(self: &Arc<Self>, session: &str, name: &str) -> Result<String> {
+        let button = crate::buttons::list(self)?
+            .into_iter()
+            .find(|b| b.session == session && b.name == name)
+            .ok_or("unknown button")?;
+        if let Some(reason) = button.error {
+            return Err(reason);
+        }
+        if !self.is_running(session).await {
+            return Err(format!("Start {session} on Sessions first."));
+        }
+        let mut block = Block::new(Home::Button, session, &button.script, HUMAN);
+        block.name = Some(name.into());
+        let id = block.id.clone();
+        let mut state = self.state();
+        if state.blocks.iter().any(|b| {
+            b.is_button(session, name)
+                && matches!(b.state, BlockState::Running | BlockState::Queued)
+        }) {
+            return Err("button already running".into());
+        }
+        state.blocks.retain(|b| !b.is_button(session, name));
+        state.blocks.push(block);
+        self.queue_run(state, &id, None, None, false)?;
+        Ok(id)
     }
 }
