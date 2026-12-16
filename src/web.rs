@@ -66,6 +66,8 @@ pub fn router(app: App) -> Router {
             "/n/{name}/sessions/{session}/stop",
             post(stop_notebook_session),
         )
+        .route("/buttons", get(buttons_page))
+        .route("/buttons/{session}/{name}/run", post(run_button))
         .route("/one-off", get(one_off_page))
         .route("/one-off/events", get(one_off_events))
         .route("/one-off/block", post(add_one_off_block))
@@ -231,6 +233,7 @@ async fn answer_on(app: &App, headers: &HeaderMap, home: &Home, part: Part) -> R
     }
     let html = match home {
         Home::Notebook(notebook) => notebook_view::render(&app.core, notebook, part).await,
+        Home::Button => return Redirect::to("/buttons").into_response(),
         Home::OneOff => one_off_view::render(&app.core, part).await,
     };
     Html(html).into_response()
@@ -1467,4 +1470,16 @@ async fn login_finish(
         .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
     app.core.update_passkey_counter(&result).map_err(bad)?;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
+    Ok(Html(page(
+        "Buttons",
+        &crate::buttons::render(&app.core).map_err(bad)?,
+    )))
+}
+
+async fn run_button(State(app): State<App>, Path((session, name)): Path<(String, String)>) -> Done {
+    app.core.run_button(&session, &name).await.map_err(bad)?;
+    Ok(Redirect::to(&format!("/buttons#button-{session}--{name}")))
 }

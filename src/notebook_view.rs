@@ -525,6 +525,7 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
             page = match block.home {
                 Home::Notebook(_) => "the notebook",
                 Home::OneOff => "the one-off page",
+                Home::Button => "Buttons",
             },
         )
     } else {

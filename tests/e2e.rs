@@ -1919,3 +1919,27 @@ async fn sign_in_returns_only_to_local_links() {
         .await;
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn screenshots_of_buttons() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let folder = server.dir.path().join("buttons/sh");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("hello"), "# Says hello\necho hello\n").unwrap();
+    std::fs::write(folder.join("disk.sh"), "# Show free disk space\ndf -h .\n").unwrap();
+    ui.open(&server.url("/buttons")).await;
+    ui.click("form[action='/buttons/sh/hello/run'] button")
+        .await;
+    ui.wait_until(
+        "button output",
+        "document.querySelector('pre.out')?.textContent === 'hello'",
+    )
+    .await;
+    ui.click("#button-sh--hello summary").await;
+    ui.screenshot(&server, "buttons").await;
+}
