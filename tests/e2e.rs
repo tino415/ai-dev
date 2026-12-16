@@ -1898,3 +1898,24 @@ async fn screenshots_of_one_off_rejected() {
 
     ui.screenshot(&server, "one-off-rejected").await;
 }
+
+#[tokio::test]
+async fn sign_in_returns_only_to_local_links() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    for (path, target) in [
+        ("/sessions?from=link", "/sessions?from=link"),
+        ("/login?next=//example.com", "/"),
+    ] {
+        ui.post_from_the_page("/logout", "").await;
+        ui.open(&server.url(path)).await;
+        ui.click("#go").await;
+        ui.wait_until(
+            "signed in at the local address",
+            &format!("location.href === {:?}", server.url(target)),
+        )
+        .await;
+    }
+}

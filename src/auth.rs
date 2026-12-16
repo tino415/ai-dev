@@ -112,7 +112,7 @@ impl Auth {
             .expect("sessions")
             .insert(session.clone());
         let secure = if self.secure_cookie { "; Secure" } else { "" };
-        format!("{COOKIE}={session}; HttpOnly; SameSite=Strict; Path=/{secure}")
+        format!("{COOKIE}={session}; HttpOnly; SameSite=Lax; Path=/{secure}")
     }
 
     pub fn close_session(&self, headers: &HeaderMap) {
@@ -232,6 +232,10 @@ fn now_secs() -> u64 {
 }
 
 pub const PASSKEY_SCRIPT: &str = r#"
+const next = new URLSearchParams(location.search).get("next") || "/";
+const returnPath = next.startsWith("/") && !next.includes("//") && !/[\\\x00-\x1f\x7f-\x9f]/.test(next) ? next : "/";
+const enrollLink = document.querySelector('a[href="/enroll"]');
+if (enrollLink) enrollLink.search = new URLSearchParams({next: returnPath});
 const b64 = {
   toBuf: s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer,
   fromBuf: b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
@@ -252,7 +256,7 @@ async function enroll(code) {
     id: cred.id, rawId: b64.fromBuf(cred.rawId), type: cred.type, extensions: {},
     response: {attestationObject: b64.fromBuf(cred.response.attestationObject), clientDataJSON: b64.fromBuf(cred.response.clientDataJSON)},
   }});
-  location.href = '/';
+  location.href = returnPath;
 }
 async function login() {
   const {challenge_id, options} = await post('/auth/login/start', {});
@@ -269,6 +273,6 @@ async function login() {
       userHandle: cred.response.userHandle ? b64.fromBuf(cred.response.userHandle) : null,
     },
   }});
-  location.href = '/';
+  location.href = returnPath;
 }
 "#;
