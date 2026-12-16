@@ -82,15 +82,6 @@ impl SessionDef {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct SessionProposal {
-    pub id: String,
-    pub by: String,
-    pub notebook: String,
-    pub why: String,
-    pub def: SessionDef,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockState {
@@ -123,14 +114,7 @@ pub const ONE_OFF_KEPT: usize = 100;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Home {
     Button,
-    Notebook(String),
     OneOff,
-}
-
-impl Home {
-    pub fn is_notebook(&self, name: &str) -> bool {
-        matches!(self, Home::Notebook(notebook) if notebook == name)
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,17 +190,6 @@ impl Block {
         self.author != HUMAN
     }
 
-    pub fn notebook(&self) -> Option<&str> {
-        match &self.home {
-            Home::Notebook(name) => Some(name),
-            Home::OneOff | Home::Button => None,
-        }
-    }
-
-    pub fn is_in(&self, notebook: &str) -> bool {
-        self.home.is_notebook(notebook)
-    }
-
     pub fn is_one_off(&self) -> bool {
         self.home == Home::OneOff
     }
@@ -241,36 +214,6 @@ impl Block {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct NotebookToken {
-    pub id: String,
-    pub agent: String,
-    pub hash: String,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Notebook {
-    pub name: String,
-    pub sessions: Vec<String>,
-    pub profile: Option<String>,
-    pub tokens: Vec<NotebookToken>,
-}
-
-#[derive(Clone, Debug)]
-pub enum JoinStatus {
-    Pending,
-    Approved { token: String },
-    Delivered,
-}
-
-#[derive(Clone, Debug)]
-pub struct JoinRequest {
-    pub id: String,
-    pub notebook: String,
-    pub agent: String,
-    pub status: JoinStatus,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Variable {
     pub value: String,
     pub secret: bool,
@@ -281,16 +224,12 @@ pub type VariableSet = BTreeMap<String, Variable>;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Variables {
     pub profiles: BTreeMap<String, VariableSet>,
-    pub notebooks: BTreeMap<String, VariableSet>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Persisted {
     pub sessions: Vec<SessionDef>,
-    pub notebooks: Vec<Notebook>,
     pub passkeys: Vec<webauthn_rs::prelude::Passkey>,
-    #[serde(default)]
-    pub one_off_profile: Option<String>,
 }
 
 pub fn short_id() -> String {

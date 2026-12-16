@@ -1,14 +1,10 @@
 use crate::model::{VariableSet, Variables};
 
-pub fn effective(vars: &Variables, profile: Option<&str>, notebook: &str) -> VariableSet {
-    let mut set = profile
+pub fn effective(vars: &Variables, profile: Option<&str>) -> VariableSet {
+    profile
         .and_then(|name| vars.profiles.get(name))
         .cloned()
-        .unwrap_or_default();
-    if let Some(overrides) = vars.notebooks.get(notebook) {
-        set.extend(overrides.clone());
-    }
-    set
+        .unwrap_or_default()
 }
 
 pub fn render(template: &str, set: &VariableSet) -> Result<String, String> {
@@ -84,16 +80,5 @@ mod tests {
     fn masks_only_secret_values() {
         let vars = set(&[("pw", "hunter2", true), ("ns", "prod", false)]);
         assert_eq!(mask("pw hunter2 in prod", &vars), "pw *** in prod");
-    }
-
-    #[test]
-    fn notebook_overrides_win_over_profile() {
-        let mut vars = Variables::default();
-        vars.profiles
-            .insert("prod".into(), set(&[("ns", "prod", false)]));
-        vars.notebooks
-            .insert("nb".into(), set(&[("ns", "debug", false)]));
-        assert_eq!(effective(&vars, Some("prod"), "nb")["ns"].value, "debug");
-        assert_eq!(effective(&vars, Some("prod"), "other")["ns"].value, "prod");
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ai_dev::auth::Auth;
-use ai_dev::core::{Core, JoinOutcome};
+use ai_dev::core::Core;
 use ai_dev::model::*;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -137,7 +137,7 @@ impl Server {
 
     async fn add_my_block(&self, cookie: &str, form: &[(&str, &str)]) -> reqwest::Response {
         self.client
-            .post(format!("{}/n/nb/block", self.base))
+            .post(format!("{}/one-off/block", self.base))
             .header("cookie", cookie)
             .header("hx-request", "true")
             .form(form)
@@ -146,9 +146,9 @@ impl Server {
             .unwrap()
     }
 
-    async fn notebook_page(&self, cookie: &str) -> String {
+    async fn blocks_page(&self, cookie: &str) -> String {
         self.client
-            .get(format!("{}/n/nb", self.base))
+            .get(format!("{}/", self.base))
             .header("cookie", cookie)
             .send()
             .await
@@ -233,19 +233,19 @@ async fn a_call_to_the_one_off_tools_without_the_static_token_is_refused() {
 fn one_off_calls() -> [(&'static str, Value); 3] {
     [
         (
-            "propose_one_off_block",
+            "propose_block",
             json!({ "agent": "agent-a", "session": "sh", "code": "echo load-$((40 + 2))", "name": "load", "description": "Prints the load.", "why": "to see the load" }),
         ),
-        ("read_one_off_block", json!({ "name": "load" })),
+        ("read_block", json!({ "name": "load" })),
         (
-            "rerun_one_off_block",
+            "rerun_block",
             json!({ "agent": "agent-a", "name": "load", "why": "to see it again" }),
         ),
     ]
 }
 
 #[tokio::test]
-async fn read_one_off_block_returns_the_output_only_after_let_agent_read() {
+async fn read_block_returns_the_output_only_after_let_agent_read() {
     let s = server().await;
     s.core
         .save_session(SessionDef::from_preset(
@@ -268,7 +268,7 @@ async fn read_one_off_block_returns_the_output_only_after_let_agent_read() {
         proposed["link"]
             .as_str()
             .unwrap()
-            .ends_with(&format!("/one-off#b-{id}")),
+            .ends_with(&format!("/#b-{id}")),
         "{proposed}"
     );
 
@@ -307,7 +307,7 @@ async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
         .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     s.core
-        .add_my_one_off_block("sh", "psql postgres://admin:pw@db", "load", "")
+        .add_my_block("sh", "psql postgres://admin:pw@db", "load", "")
         .unwrap();
     let [_, read, _] = one_off_calls();
 
@@ -378,7 +378,7 @@ async fn a_one_off_block_rejected_with_a_reason_gives_the_agent_the_reason() {
     );
     assert_eq!(
         refused["error"],
-        "the owner rejected one-off block load: use the prod session"
+        "the owner rejected block load: use the prod session"
     );
 }
 
@@ -423,124 +423,11 @@ async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun(
     );
     assert_eq!(
         refused["error"],
-        "no kept one-off block is named load: the owner removed it, or it dropped as the oldest of the last 100"
+        "no kept block is named load: the owner removed it, or it dropped as the oldest of the last 100"
     );
 }
 
-#[tokio::test]
-async fn without_the_notebook_token_an_agent_cannot_propose_or_read() {
-    let s = server().await;
-    s.core.create_notebook("nb").unwrap();
-    s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
-        .unwrap();
-
-    for (tool, args) in [
-        (
-            "propose_block",
-            json!({ "token": "bogus", "session": "sh", "code": "ls", "name": "files", "description": "Lists the files.", "why": "to list" }),
-        ),
-        ("read_block", json!({ "token": "bogus", "block_id": "x" })),
-        ("list_variables", json!({ "token": "bogus" })),
-        (
-            "propose_session",
-            json!({ "token": "bogus", "name": "s2", "preset": "bash", "why": "to compare" }),
-        ),
-    ] {
-        let (status, reply) = s.call_tool(Some(&s.static_token), tool, args).await;
-        assert_eq!(status, 200, "{tool}: {reply}");
-        assert!(
-            Server::tool_text(&reply)["error"]
-                .as_str()
-                .unwrap()
-                .contains("token"),
-            "{tool}"
-        );
-    }
-    assert!(s.core.blocks("nb").is_empty());
-}
-
-#[tokio::test]
-async fn joined_agent_proposes_and_reads_through_mcp_and_a_revoked_token_stops_working() {
-    let s = server().await;
-    s.core.create_notebook("nb").unwrap();
-    s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
-        .unwrap();
-
-    let (_, join) = s
-        .call_tool(
-            Some(&s.static_token),
-            "join_notebook",
-            json!({ "notebook": "nb", "agent": "agent-a" }),
-        )
-        .await;
-    assert!(
-        Server::tool_text(&join)["approve_link"]
-            .as_str()
-            .unwrap()
-            .contains("/n/nb#join-")
-    );
-    let join_id = s.core.pending_joins("nb")[0].id.clone();
-    s.core.approve_join(&join_id).unwrap();
-    let (_, joined) = s
-        .call_tool(
-            Some(&s.static_token),
-            "join_notebook",
-            json!({ "notebook": "nb", "agent": "agent-a" }),
-        )
-        .await;
-    let token = Server::tool_text(&joined)["token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-
-    let (_, proposed) = s
-        .call_tool(
-            Some(&s.static_token),
-            "propose_block",
-            json!({ "token": token, "session": "sh", "code": "ls", "name": "files", "description": "Lists the files.", "why": "to see the files" }),
-        )
-        .await;
-    let view = Server::tool_text(&proposed);
-    assert_eq!(view["state"], "pending");
-    assert_eq!(view["why"], "to see the files");
-    assert_eq!(view["output"], Value::Null);
-    let block_id = view["block_id"].as_str().unwrap().to_string();
-    assert_eq!(s.core.block(&block_id).unwrap().author, "agent-a");
-
-    let (_, read) = s
-        .call_tool(
-            Some(&s.static_token),
-            "read_block",
-            json!({ "token": token, "block_id": block_id }),
-        )
-        .await;
-    let read = Server::tool_text(&read);
-    assert_eq!(
-        (&read["name"], &read["description"]),
-        (&json!("files"), &json!("Lists the files."))
-    );
-
-    let token_id = s.core.notebook("nb").unwrap().tokens[0].id.clone();
-    s.core.revoke_token("nb", &token_id).unwrap();
-    let (_, after) = s
-        .call_tool(
-            Some(&s.static_token),
-            "read_block",
-            json!({ "token": token, "block_id": block_id }),
-        )
-        .await;
-    assert!(
-        Server::tool_text(&after)["error"]
-            .as_str()
-            .unwrap()
-            .contains("token")
-    );
-}
-
-async fn notebook_with_a_session(s: &Server) {
-    s.core.create_notebook("nb").unwrap();
+async fn with_a_session(s: &Server) {
     s.core
         .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
@@ -549,7 +436,7 @@ async fn notebook_with_a_session(s: &Server) {
 #[tokio::test]
 async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_page() {
     let s = server().await;
-    notebook_with_a_session(&s).await;
+    with_a_session(&s).await;
     let cookie = s.signed_in_cookie();
 
     let posted = s
@@ -565,7 +452,7 @@ async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_
         .await;
 
     assert_eq!(posted.status(), 200);
-    let page = s.notebook_page(&cookie).await;
+    let page = s.blocks_page(&cookie).await;
     assert!(
         page.contains(
             "<div class=\"bhead\"><button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
@@ -581,13 +468,25 @@ async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_
 #[tokio::test]
 async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     let s = server().await;
-    notebook_with_a_session(&s).await;
+    with_a_session(&s).await;
     let cookie = s.signed_in_cookie();
-    let proposed = s.core.add_block("nb", "sh", "ls", "agent-a").unwrap();
+    let proposed = s
+        .core
+        .propose_block(
+            "sh",
+            "ls",
+            "agent-a",
+            &ai_dev::core::Explanation {
+                name: "list",
+                description: "List files",
+                why: "Check files",
+            },
+        )
+        .unwrap();
 
-    let page = s.notebook_page(&cookie).await;
+    let page = s.blocks_page(&cookie).await;
     let start = page.find(&format!("id=\"b-{}\"", proposed.id)).unwrap();
-    let end = page.find("id=\"composer\"").unwrap();
+    let end = page[start..].find("</main>").unwrap() + start;
     let block = &page[start..end];
     assert!(block.contains(">ls</textarea>"), "{block}");
     assert!(!block.contains("<details"), "{block}");
@@ -597,7 +496,7 @@ async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
 #[tokio::test]
 async fn a_block_of_mine_posted_under_a_taken_name_adds_no_block() {
     let s = server().await;
-    notebook_with_a_session(&s).await;
+    with_a_session(&s).await;
     let cookie = s.signed_in_cookie();
     let form = [("session", "sh"), ("code", "uptime"), ("name", "load")];
     s.add_my_block(&cookie, &form).await;
@@ -607,15 +506,14 @@ async fn a_block_of_mine_posted_under_a_taken_name_adds_no_block() {
     assert_eq!(refused.status(), 400);
     assert_eq!(
         refused.text().await.unwrap(),
-        "name load is taken in this notebook, pick another"
+        "name load is taken by a kept block; pick another"
     );
-    assert_eq!(s.core.blocks("nb").len(), 1);
+    assert_eq!(s.core.one_off_blocks_oldest_first().len(), 1);
 }
 
 #[tokio::test]
 async fn secret_values_never_reach_list_variables() {
     let s = server().await;
-    s.core.create_notebook("nb").unwrap();
     s.core.create_profile("prod").unwrap();
     s.core
         .set_variable(
@@ -633,22 +531,15 @@ async fn secret_values_never_reach_list_variables() {
             false,
         )
         .unwrap();
-    s.core
-        .set_notebook_profile("nb", Some("prod".into()))
-        .unwrap();
-    s.core.request_join("nb", "agent-a").unwrap();
-    s.core
-        .approve_join(&s.core.pending_joins("nb")[0].id)
-        .unwrap();
-    let JoinOutcome::Token(token) = s.core.request_join("nb", "agent-a").unwrap() else {
-        panic!()
-    };
+    let mut def = SessionDef::from_preset("sh", Preset::Bash, "", &[]);
+    def.profile = Some("prod".into());
+    s.core.save_session(def).unwrap();
 
     let (_, reply) = s
         .call_tool(
             Some(&s.static_token),
             "list_variables",
-            json!({ "token": token }),
+            json!({ "session": "sh" }),
         )
         .await;
 
@@ -669,7 +560,7 @@ async fn an_mcp_call_needs_no_session_so_it_survives_a_restart() {
             .bearer_auth(&s.static_token)
             .json(&json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": { "name": "list_notebooks", "arguments": {} }
+                "params": { "name": "list_sessions", "arguments": {} }
             }));
         if let Some(session) = session {
             request = request.header("mcp-session-id", session);

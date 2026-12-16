@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::core::{Admission, Core, Explanation, JoinOutcome};
+use crate::core::{Core, Explanation};
 use crate::model::*;
 
 const PAGE_CHARS: usize = 20_000;
@@ -20,12 +20,6 @@ impl Mcp {
     pub fn new(core: Arc<Core>) -> Self {
         Mcp { core }
     }
-
-    fn admit(&self, token: &str) -> Result<Admission, String> {
-        self.core
-            .admit(token)
-            .ok_or_else(|| "unknown or revoked notebook token, call join_notebook".to_string())
-    }
 }
 
 fn reply(result: Result<Value, String>) -> String {
@@ -36,44 +30,19 @@ fn reply(result: Result<Value, String>) -> String {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct JoinArgs {
-    /// Notebook to work in, from list_notebooks
-    notebook: String,
-    /// Your name, shown on every block you propose; a-z, 0-9, - and _
-    agent: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
 struct VariablesArgs {
-    /// The notebook token from join_notebook; leave it out for one-off blocks
-    token: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ProposeSessionArgs {
-    /// The notebook token from join_notebook
-    token: String,
-    /// Session name; a-z, 0-9, - and _
-    name: String,
-    /// One of bash, iex, psql, mysql; fills the marker that ends a block
-    preset: String,
-    /// Command typed into the new terminal first, for example `kubectl exec -it pod -- iex`
-    start_command: Option<String>,
-    /// Commands run after the start command, one per line
-    setup_commands: Option<Vec<String>>,
-    /// Why you need this session, one sentence the owner reads before starting it
-    why: String,
+    session: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct ProposeBlockArgs {
-    /// The notebook token from join_notebook
-    token: String,
-    /// Session the block runs in, from list_sessions
+    /// Your name, shown on the block; a-z, 0-9, - and _
+    agent: String,
+    /// A saved session from list_sessions
     session: String,
     /// Code to type into the session; use {{name}} for variables from list_variables
     code: String,
-    /// Short name of this block, used once in the notebook; a-z, 0-9, - and _, at most 40 characters, for example pod-restarts
+    /// Short name of this block, used once among the kept blocks; a-z, 0-9, - and _, at most 40 characters
     name: String,
     /// What the code does, one sentence in plain words
     description: String,
@@ -83,43 +52,17 @@ struct ProposeBlockArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ReadBlockArgs {
-    /// The notebook token from join_notebook
-    token: String,
-    /// Block id returned by propose_block
-    block_id: String,
-    /// Output page, from 1
-    page: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ProposeOneOffArgs {
-    /// Your name, shown on the block; a-z, 0-9, - and _
-    agent: String,
-    /// A saved session from list_sessions
-    session: String,
-    /// Code to type into the session; use {{name}} for variables from list_variables
-    code: String,
-    /// Short name of this block, used once among the kept one-off blocks; a-z, 0-9, - and _, at most 40 characters
-    name: String,
-    /// What the code does, one sentence in plain words
-    description: String,
-    /// What you want to learn from this block and why, one sentence the owner reads before running it
-    why: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ReadOneOffArgs {
-    /// The name given to propose_one_off_block
+    /// The name given to propose_block
     name: String,
     /// Output page, from 1
     page: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct RerunOneOffArgs {
+struct RerunBlockArgs {
     /// Your name, shown on the ask; a-z, 0-9, - and _
     agent: String,
-    /// The name of a kept one-off block that has run
+    /// The name of a kept block that has run
     name: String,
     /// Why it should run again, one sentence the owner reads before running it
     why: String,
@@ -127,26 +70,6 @@ struct RerunOneOffArgs {
 
 #[tool_router]
 impl Mcp {
-    #[tool(
-        description = "Ask to join a notebook. Returns a link for the owner to approve; call again after the approval to receive your notebook token."
-    )]
-    async fn join_notebook(&self, Parameters(args): Parameters<JoinArgs>) -> String {
-        reply(self.core.request_join(&args.notebook, &args.agent).map(|outcome| match outcome {
-            JoinOutcome::Pending { approve_link } => json!({
-                "status": "waiting for the owner to approve",
-                "approve_link": approve_link,
-                "next": "tell the owner in your chat, then call join_notebook again once they say they approved",
-            }),
-            JoinOutcome::Token(token) => json!({ "status": "joined", "token": token }),
-        }))
-    }
-
-    #[tool(description = "List notebooks you can ask to join.")]
-    async fn list_notebooks(&self) -> String {
-        let names: Vec<String> = self.core.notebooks().into_iter().map(|n| n.name).collect();
-        reply(Ok(json!({ "notebooks": names })))
-    }
-
     #[tool(
         description = "List sessions (terminals) blocks can run in, with their run and read policies."
     )]
@@ -173,12 +96,7 @@ impl Mcp {
         description = "List variables usable as {{name}} in blocks. Secret values are never shown; the tool fills them in when the block runs."
     )]
     async fn list_variables(&self, Parameters(args): Parameters<VariablesArgs>) -> String {
-        let set = match args.token {
-            Some(token) => self
-                .admit(&token)
-                .map(|admission| self.core.notebook_variables(&admission.notebook)),
-            None => Ok(self.core.one_off_variables()),
-        };
+        let set = self.core.session_variables(&args.session);
         reply(set.map(|set| {
             let variables: Vec<Value> = set
                 .into_iter()
@@ -195,71 +113,12 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Propose a new session for the owner to start or reject. Returns a link to the proposal."
-    )]
-    async fn propose_session(&self, Parameters(args): Parameters<ProposeSessionArgs>) -> String {
-        reply(self.admit(&args.token).and_then(|admission| {
-            let preset =
-                Preset::parse(&args.preset).ok_or("preset must be bash, iex, psql or mysql")?;
-            let def = SessionDef::from_preset(
-                &args.name,
-                preset,
-                args.start_command.as_deref().unwrap_or_default(),
-                &args.setup_commands.unwrap_or_default(),
-            );
-            self.core
-                .propose_session(&admission.notebook, &admission.agent, def, &args.why)?;
-            Ok(json!({
-                "status": "proposed, waiting for the owner to start it",
-                "link": format!("{}/n/{}", self.core.origin(), admission.notebook),
-            }))
-        }))
-    }
-
-    #[tool(
-        description = "Propose a block of code to run in a session. It runs only after the owner clicks Run (or the session's run policy is auto). Returns the block id and a link; tell the owner in your chat you are waiting, then end your turn."
+        description = "Propose a named block in a saved session. Send the owner its link for approval. Only the last 100 blocks are kept."
     )]
     async fn propose_block(&self, Parameters(args): Parameters<ProposeBlockArgs>) -> String {
-        reply(self.admit(&args.token).and_then(|admission| {
-            let block = self.core.propose_block(
-                &admission.notebook,
-                &args.session,
-                &args.code,
-                &admission.agent,
-                &Explanation {
-                    name: &args.name,
-                    description: &args.description,
-                    why: &args.why,
-                },
-            )?;
-            Ok(self.block_view(&block, 1))
-        }))
-    }
-
-    #[tool(
-        description = "Read a block's state. Output is returned only after the owner released it; large output comes in pages. If the owner edited your code or left a note, they are shown here."
-    )]
-    async fn read_block(&self, Parameters(args): Parameters<ReadBlockArgs>) -> String {
-        reply(self.admit(&args.token).and_then(|admission| {
-            let block = self
-                .core
-                .block(&args.block_id)
-                .filter(|block| block.is_in(&admission.notebook))
-                .ok_or("unknown block in this notebook")?;
-            Ok(self.block_view(&block, args.page.unwrap_or(1)))
-        }))
-    }
-
-    #[tool(
-        description = "Propose a one-off block, outside any notebook, with no join. It runs in a saved session from list_sessions only after the owner clicks Run (or the session's run policy is auto). Only the last 100 one-off blocks are kept. Returns a link; tell the owner in your chat you are waiting, then end your turn."
-    )]
-    async fn propose_one_off_block(
-        &self,
-        Parameters(args): Parameters<ProposeOneOffArgs>,
-    ) -> String {
         reply(
             self.core
-                .propose_one_off_block(
+                .propose_block(
                     &args.session,
                     &args.code,
                     &args.agent,
@@ -274,19 +133,19 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Read a kept one-off block by its name. Output is returned only after the owner released it; large output comes in pages."
+        description = "Read a kept block by its name. Output is returned only after the owner released it; large output comes in pages."
     )]
-    async fn read_one_off_block(&self, Parameters(args): Parameters<ReadOneOffArgs>) -> String {
-        reply(Ok(match self.core.agents_one_off_block_named(&args.name) {
+    async fn read_block(&self, Parameters(args): Parameters<ReadBlockArgs>) -> String {
+        reply(Ok(match self.core.agents_block_named(&args.name) {
             Some(block) => self.block_view(&block, args.page.unwrap_or(1)),
             None => removed(&args.name),
         }))
     }
 
     #[tool(
-        description = "Ask the owner to run a kept one-off block again, by its name, instead of proposing a twin. The ask shows above the block with your why; read it again with read_one_off_block after the owner says it ran. A block the owner rejected cannot run again: propose a new one, under the same name if you like."
+        description = "Ask the owner to run a kept block again, by its name, instead of proposing a twin. The ask shows above the block with your why; read it again with read_block after the owner says it ran. A block the owner rejected cannot run again: propose a new one, under the same name if you like."
     )]
-    async fn rerun_one_off_block(&self, Parameters(args): Parameters<RerunOneOffArgs>) -> String {
+    async fn rerun_block(&self, Parameters(args): Parameters<RerunBlockArgs>) -> String {
         reply(
             self.core
                 .ask_to_rerun_one_off(&args.name, &args.agent, &args.why)

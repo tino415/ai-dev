@@ -1,5 +1,5 @@
 {
-  description = "ai-dev, a debug notebook where agents propose blocks and a person approves their run and read";
+  description = "ai-dev, a tool where agents propose blocks and a person approves their run and read";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 

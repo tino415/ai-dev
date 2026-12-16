@@ -22,12 +22,12 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::auth::{Auth, PASSKEY_SCRIPT};
+use crate::block_view::{
+    Part, attach_line, policy_text, preset_name, session_heading, toggle_label,
+};
 use crate::core::{Change, Core, VariableScope, page_of, the_next_newer_one_off};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
-use crate::notebook_view::{
-    self, Part, attach_line, policy_text, preset_name, session_heading, toggle_label,
-};
 use crate::one_off_view;
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
@@ -48,30 +48,12 @@ fn bad(error: String) -> Fail {
 
 pub fn router(app: App) -> Router {
     Router::new()
-        .route("/", get(home))
-        .route("/notebooks", post(create_notebook))
-        .route("/n/{name}", get(notebook_page))
-        .route("/n/{name}/events", get(notebook_events))
-        .route("/n/{name}/block", post(add_block))
-        .route("/n/{name}/profile", post(set_profile))
-        .route("/n/{name}/var", post(set_notebook_var))
-        .route("/n/{name}/var/delete", post(delete_notebook_var))
-        .route("/n/{name}/tokens/{id}/revoke", post(revoke_token))
-        .route("/n/{name}/sessions", post(use_session))
-        .route(
-            "/n/{name}/sessions/{session}/start",
-            post(start_notebook_session),
-        )
-        .route(
-            "/n/{name}/sessions/{session}/stop",
-            post(stop_notebook_session),
-        )
+        .route("/", get(one_off_page))
         .route("/buttons", get(buttons_page))
         .route("/buttons/{session}/{name}/run", post(run_button))
-        .route("/one-off", get(one_off_page))
+        .route("/one-off", get(|| async { Redirect::to("/") }))
         .route("/one-off/events", get(one_off_events))
         .route("/one-off/block", post(add_one_off_block))
-        .route("/one-off/profile", post(set_one_off_profile))
         .route(
             "/one-off/sessions/{session}/start",
             post(start_one_off_session),
@@ -92,8 +74,6 @@ pub fn router(app: App) -> Router {
         .route("/b/{id}/delete", post(delete_block))
         .route("/b/{id}/release", post(release_block))
         .route("/b/{id}/hide", post(hide_block))
-        .route("/joins/{id}/approve", post(approve_join))
-        .route("/joins/{id}/deny", post(deny_join))
         .route("/sessions", get(sessions_page).post(create_session))
         .route("/sessions/{name}/start", post(start_session))
         .route("/sessions/{name}/stop", post(stop_session))
@@ -101,8 +81,6 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{name}/settings", post(update_session))
         .route("/sessions/{name}/terminal", get(terminal_page))
         .route("/sessions/{name}/terminal/socket", get(terminal_socket))
-        .route("/proposals/{id}/start", post(start_proposal))
-        .route("/proposals/{id}/reject", post(reject_proposal))
         .route("/profiles", get(profiles_page).post(create_profile))
         .route("/profiles/{name}/var", post(set_profile_var))
         .route("/profiles/{name}/var/delete", post(delete_profile_var))
@@ -219,10 +197,6 @@ fn from_htmx(headers: &HeaderMap) -> bool {
     headers.contains_key("hx-request")
 }
 
-async fn answer(app: &App, headers: &HeaderMap, notebook: &str, part: Part) -> Response {
-    answer_on(app, headers, &Home::Notebook(notebook.to_string()), part).await
-}
-
 async fn answer_on(app: &App, headers: &HeaderMap, home: &Home, part: Part) -> Response {
     if !from_htmx(headers) {
         let anchor = match &part {
@@ -232,7 +206,6 @@ async fn answer_on(app: &App, headers: &HeaderMap, home: &Home, part: Part) -> R
         return Redirect::to(&format!("{}{anchor}", page_of(home))).into_response();
     }
     let html = match home {
-        Home::Notebook(notebook) => notebook_view::render(&app.core, notebook, part).await,
         Home::Button => return Redirect::to("/buttons").into_response(),
         Home::OneOff => one_off_view::render(&app.core, part).await,
     };
@@ -247,153 +220,15 @@ async fn even_if_the_browser_leaves<T: Send + 'static>(
         .map_err(|error| error.to_string())?
 }
 
-// notebooks
-
-async fn home(State(app): State<App>) -> Html<String> {
-    let rows: String = app
-        .core
-        .notebooks()
-        .iter()
-        .map(|n| {
-            format!(
-                "<div class=\"session\"><a href=\"/n/{0}\"><b>{0}</b></a></div>",
-                esc(&n.name)
-            )
-        })
-        .collect();
-    Html(page(
-        "Notebooks",
-        &format!(
-            "<div class=\"panel\"><h2>Notebooks</h2>{rows}\
-<form method=\"post\" action=\"/notebooks\" class=\"row\"><input name=\"name\" placeholder=\"new notebook\" required>\
-<button data-working=\"Creating…\">Create</button></form></div>"
-        ),
-    ))
-}
-
 #[derive(Deserialize)]
 struct NameForm {
     name: String,
-}
-
-async fn create_notebook(State(app): State<App>, Form(form): Form<NameForm>) -> Done {
-    app.core.create_notebook(&form.name).map_err(bad)?;
-    Ok(Redirect::to(&format!("/n/{}", form.name)))
-}
-
-async fn notebook_page(
-    State(app): State<App>,
-    Path(name): Path<String>,
-) -> Result<Html<String>, Fail> {
-    existing_notebook(&app, &name)?;
-    app.core.load_notebook_file_if_changed(&name);
-    Ok(Html(crate::html::notebook_page(
-        &name,
-        &notebook_view::subtitle(&app.core, &name),
-        &notebook_view::layout(&app.core, &name).await,
-    )))
-}
-
-fn existing_notebook(app: &App, name: &str) -> Result<Notebook, Fail> {
-    app.core
-        .notebook(name)
-        .ok_or((StatusCode::NOT_FOUND, "no such notebook".into()))
 }
 
 #[derive(Deserialize)]
 struct RenderedAt {
     #[serde(default)]
     since: u64,
-}
-
-async fn notebook_events(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    Query(rendered): Query<RenderedAt>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Fail> {
-    existing_notebook(&app, &name)?;
-    let core = Arc::clone(&app.core);
-    let changes = BroadcastStream::new(core.subscribe());
-    let missed_before_listening = if core.changes_so_far() > rendered.since {
-        render_events(&core, &name, every_part(&core, &name)).await
-    } else {
-        Vec::new()
-    };
-    let events = changes
-        .then(move |change| {
-            let core = Arc::clone(&core);
-            let name = name.clone();
-            async move { events_for(&core, &name, change).await }
-        })
-        .flat_map(stream::iter);
-    Ok(
-        Sse::new(stream::iter(missed_before_listening).chain(events))
-            .keep_alive(KeepAlive::default()),
-    )
-}
-
-async fn events_for(
-    core: &Core,
-    notebook: &str,
-    change: Result<Change, BroadcastStreamRecvError>,
-) -> Vec<Result<Event, Infallible>> {
-    let parts = match change {
-        Err(BroadcastStreamRecvError::Lagged(_)) => {
-            return vec![Ok(Event::default().event("stale").data("missed changes"))];
-        }
-        Ok(Change::NotebookLoaded { notebook: n }) if n == notebook => {
-            return vec![Ok(Event::default().event("stale").data("loaded from disk"))];
-        }
-        Ok(Change::BlockAdded { home, id }) if home.is_notebook(notebook) => {
-            vec![("block-added".to_string(), Part::Block(id))]
-        }
-        Ok(Change::Block { home, id }) if home.is_notebook(notebook) => {
-            vec![(format!("b-{id}"), Part::Block(id))]
-        }
-        Ok(Change::Sessions) => vec![
-            ("sessions".to_string(), Part::Sessions),
-            ("composer".to_string(), Part::Composer),
-            ("agents".to_string(), Part::Agents),
-        ],
-        Ok(Change::Proposals) => vec![("proposals".to_string(), Part::Proposals)],
-        Ok(Change::Agents { notebook: n }) if n == notebook => {
-            vec![("agents".to_string(), Part::Agents)]
-        }
-        Ok(Change::Variables) => vec![
-            ("variables".to_string(), Part::Variables),
-            ("agents".to_string(), Part::Agents),
-        ],
-        Ok(_) => vec![],
-    };
-    render_events(core, notebook, parts).await
-}
-
-fn every_part(core: &Core, notebook: &str) -> Vec<(String, Part)> {
-    let mut parts = vec![
-        ("sessions".to_string(), Part::Sessions),
-        ("variables".to_string(), Part::Variables),
-        ("agents".to_string(), Part::Agents),
-        ("proposals".to_string(), Part::Proposals),
-        ("composer".to_string(), Part::Composer),
-    ];
-    for block in core.blocks(notebook) {
-        parts.push(("block-added".to_string(), Part::Block(block.id.clone())));
-        parts.push((format!("b-{}", block.id), Part::Block(block.id)));
-    }
-    parts
-}
-
-async fn render_events(
-    core: &Core,
-    notebook: &str,
-    parts: Vec<(String, Part)>,
-) -> Vec<Result<Event, Infallible>> {
-    let mut events = Vec::new();
-    for (name, part) in parts {
-        let html = notebook_view::render(core, notebook, part).await;
-        events.push(Ok(Event::default().event(name).data(html)));
-    }
-    events
 }
 
 #[derive(Deserialize)]
@@ -406,46 +241,6 @@ struct AddBlockForm {
     description: String,
 }
 
-async fn add_block(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<AddBlockForm>,
-) -> Answer {
-    if form.code.trim().is_empty() {
-        return Err(bad("type the code to run first".into()));
-    }
-    let block = app
-        .core
-        .add_my_block(
-            &name,
-            &form.session,
-            &form.code,
-            &form.name,
-            &form.description,
-        )
-        .map_err(bad)?;
-    app.core.approve_run(&block.id, None, None).map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Composer).await)
-}
-
-#[derive(Deserialize)]
-struct ProfileForm {
-    profile: String,
-}
-
-async fn set_profile(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<ProfileForm>,
-) -> Answer {
-    app.core
-        .set_notebook_profile(&name, Some(form.profile))
-        .map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Variables).await)
-}
-
 #[derive(Deserialize)]
 struct VarForm {
     name: String,
@@ -453,86 +248,8 @@ struct VarForm {
     secret: Option<String>,
 }
 
-async fn set_notebook_var(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<VarForm>,
-) -> Answer {
-    app.core
-        .set_variable(
-            VariableScope::Notebook(name.clone()),
-            &form.name,
-            &form.value.unwrap_or_default(),
-            form.secret.is_some(),
-        )
-        .map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Variables).await)
-}
-
-async fn delete_notebook_var(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<VarForm>,
-) -> Answer {
-    app.core
-        .delete_variable(VariableScope::Notebook(name.clone()), &form.name)
-        .map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Variables).await)
-}
-
-async fn revoke_token(
-    State(app): State<App>,
-    Path((name, id)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Answer {
-    app.core.revoke_token(&name, &id).map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Agents).await)
-}
-
-#[derive(Deserialize)]
-struct SessionChoice {
-    session: String,
-}
-
-async fn use_session(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<SessionChoice>,
-) -> Answer {
-    app.core.use_session(&name, &form.session).map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Sessions).await)
-}
-
-async fn start_notebook_session(
-    State(app): State<App>,
-    Path((name, session)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Answer {
-    existing_notebook(&app, &name)?;
-    let core = Arc::clone(&app.core);
-    even_if_the_browser_leaves(async move { core.start_session(&session).await })
-        .await
-        .map_err(bad)?;
-    Ok(answer(&app, &headers, &name, Part::Sessions).await)
-}
-
-async fn stop_notebook_session(
-    State(app): State<App>,
-    Path((name, session)): Path<(String, String)>,
-    headers: HeaderMap,
-) -> Answer {
-    existing_notebook(&app, &name)?;
-    app.core.stop_session(&session).await;
-    Ok(answer(&app, &headers, &name, Part::Sessions).await)
-}
-
-// one-off blocks
-
 async fn one_off_page(State(app): State<App>) -> Html<String> {
-    Html(crate::html::notebook_page(
+    Html(crate::html::blocks_page(
         one_off_view::TITLE,
         one_off_view::SUBTITLE,
         &one_off_view::layout(&app.core).await,
@@ -598,11 +315,6 @@ async fn one_off_events_for(
         Ok(Change::Sessions) => vec![
             ("sessions".to_string(), Part::Sessions),
             ("composer".to_string(), Part::Composer),
-            ("agents".to_string(), Part::Agents),
-        ],
-        Ok(Change::Variables) => vec![
-            ("variables".to_string(), Part::Variables),
-            ("agents".to_string(), Part::Agents),
         ],
         Ok(_) => vec![],
     };
@@ -631,21 +343,10 @@ async fn add_one_off_block(
     }
     let block = app
         .core
-        .add_my_one_off_block(&form.session, &form.code, &form.name, &form.description)
+        .add_my_block(&form.session, &form.code, &form.name, &form.description)
         .map_err(bad)?;
     app.core.approve_run(&block.id, None, None).map_err(bad)?;
     Ok(answer_on(&app, &headers, &Home::OneOff, Part::Composer).await)
-}
-
-async fn set_one_off_profile(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Form(form): Form<ProfileForm>,
-) -> Answer {
-    app.core
-        .set_one_off_profile(Some(form.profile))
-        .map_err(bad)?;
-    Ok(answer_on(&app, &headers, &Home::OneOff, Part::Variables).await)
 }
 
 async fn start_one_off_session(
@@ -838,28 +539,6 @@ async fn hide_block(State(app): State<App>, Path(id): Path<String>, headers: Hea
     Ok(answer_for_block(&app, &headers, &home, &id).await)
 }
 
-async fn approve_join(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Answer {
-    let notebook = app
-        .core
-        .join_notebook_of(&id)
-        .ok_or_else(|| bad("unknown join request".into()))?;
-    app.core.approve_join(&id).map_err(bad)?;
-    Ok(answer(&app, &headers, &notebook, Part::Agents).await)
-}
-
-async fn deny_join(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
-    let notebook = app
-        .core
-        .join_notebook_of(&id)
-        .ok_or_else(|| bad("unknown join request".into()))?;
-    app.core.deny_join(&id).map_err(bad)?;
-    Ok(answer(&app, &headers, &notebook, Part::Agents).await)
-}
-
 // sessions
 
 #[derive(Deserialize)]
@@ -877,8 +556,7 @@ async fn sessions_page(State(app): State<App>, Query(copy_from): Query<CopyFrom>
         .collect();
     let copied = copy_from.copy.and_then(|name| app.core.session(&name));
     let body = format!(
-        "{proposals}<div class=\"panel\"><h2>Sessions</h2>{rows}</div>{new_session}",
-        proposals = session_proposals(&app.core),
+        "<div class=\"panel\"><h2>Sessions</h2>{rows}</div>{new_session}",
         new_session = new_session_panel(copied.as_ref()),
     );
     Html(page("Sessions", &body))
@@ -959,28 +637,6 @@ fn new_session_panel(copied: Option<&SessionDef>) -> String {
         setup = esc(&setup_lines.join("\n")),
         setup_rows = setup_lines.len().max(2),
     )
-}
-
-fn session_proposals(core: &Core) -> String {
-    core.proposals()
-        .iter()
-        .map(|p| {
-            format!(
-                "<div class=\"block agent\"><div class=\"bhead\"><span class=\"who\">{by}</span> → <b>new session {n}</b> in \
-<a href=\"/n/{nb}\">{nb}</a><span class=\"state s-proposed\">proposed session</span></div><div class=\"why\">Why: {why}</div>\
-<pre>{start}\n{setup}</pre><div class=\"actions\">\
-<form method=\"post\" action=\"/proposals/{id}/start\"><button class=\"primary\" data-working=\"Starting…\">Start session</button></form>\
-<form method=\"post\" action=\"/proposals/{id}/reject\"><button class=\"no\" data-working=\"Rejecting…\">Reject</button></form></div></div>",
-                n = esc(&p.def.name),
-                by = esc(&p.by),
-                nb = esc(&p.notebook),
-                why = esc(&p.why),
-                start = esc(&p.def.start_command),
-                setup = esc(&p.def.setup_commands.join("\n")),
-                id = p.id
-            )
-        })
-        .collect()
 }
 
 fn policy_options(current: Policy) -> String {
@@ -1267,46 +923,6 @@ async fn send_within_deadline(
         tokio::time::timeout(PAGE_SILENCE_LIMIT, to_page.send(message)).await,
         Ok(Ok(()))
     )
-}
-
-fn proposal_notebook(app: &App, id: &str) -> Result<String, Fail> {
-    app.core
-        .proposals()
-        .into_iter()
-        .find(|p| p.id == id)
-        .map(|p| p.notebook)
-        .ok_or_else(|| bad("unknown proposal".into()))
-}
-
-async fn start_proposal(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Answer {
-    let notebook = proposal_notebook(&app, &id)?;
-    let core = Arc::clone(&app.core);
-    even_if_the_browser_leaves(async move { core.approve_proposal(&id).await })
-        .await
-        .map_err(bad)?;
-    Ok(after_proposal(&app, &headers, &notebook).await)
-}
-
-async fn reject_proposal(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Answer {
-    let notebook = proposal_notebook(&app, &id)?;
-    app.core.reject_proposal(&id).map_err(bad)?;
-    Ok(after_proposal(&app, &headers, &notebook).await)
-}
-
-async fn after_proposal(app: &App, headers: &HeaderMap, notebook: &str) -> Response {
-    if from_htmx(headers) {
-        answer(app, headers, notebook, Part::Proposals).await
-    } else {
-        Redirect::to("/sessions").into_response()
-    }
 }
 
 // profiles

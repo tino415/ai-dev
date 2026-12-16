@@ -1,6 +1,6 @@
 # ai-dev
 
-A debug notebook. An agent proposes blocks of code for live sessions (bash, remote iex, psql, mysql),
+An agent proposes blocks of code for live sessions (bash, remote iex, psql, mysql),
 you approve the run in the web UI, and you decide whether the agent may read the output.
 
 Sessions are tmux sessions on a private tmux server (`tmux -L ai-dev`), so you can attach from a terminal.
@@ -33,48 +33,24 @@ The NixOS module (`services.ai-dev`) writes a random agent token once under `/va
 
 ## Agents
 
-The MCP endpoint is `/mcp`, with `Authorization: Bearer <agent token>`, the contents of the token file.
-Until the file exists the endpoint refuses every call. Tools: `join_notebook`,
-`list_notebooks`, `list_sessions`, `list_variables`, `propose_session`, `propose_block`, `read_block`,
-and for one-off blocks `propose_one_off_block`, `read_one_off_block`, `rerun_one_off_block`.
+Connect to `/mcp` with the agent bearer token. Use `list_sessions()` to choose a saved session, then
+`list_variables(session)` to check its profile. Create sessions on Sessions.
 
-An agent calls `join_notebook` and gets a link; after you admit it in the notebook page, calling
-`join_notebook` again returns a notebook token that every other tool takes. Tokens last until revoked;
-an agent that joins again under the same name replaces its earlier token.
-`propose_block` takes a `name`, a `description` and a `why`, and `propose_session` a `why`. The notebook
-page shows them on the proposal. A block's name is used once per notebook, and a rejected or deleted block
-gives it back.
-In a session whose read policy is ask, "Run and let read" on a proposed block runs it and lets the
-agent read the output when the block ends; "Ask me before the agent reads" takes that back while it runs.
+`propose_block(agent, session, code, name, description, why)` returns a link to share with the owner.
+`agent` is a label. Any caller with the token can ask about agent blocks by name.
+`read_block(name)` returns the state and, once released, output. Pass `page` for more output.
+`rerun_block(agent, name, why)` asks for a fresh run and read decision.
 
-The endpoint is stateless: a call needs no `mcp-session-id`, so a restart of ai-dev does not break a
-connected agent.
+## Blocks
+
+Home shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
+hyphens or underscores. Rejecting a block frees its name. Run again moves a block to the top.
+A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
+or Run and let read to release the result as soon as the command ends.
 
 ## Folds
 
-A block's script and output each fold under their label, and the ▸/▾ in a block's head folds the whole
-block down to its head and description; the read decision of a ran block, such as "Let agent read", stays in
-view. A script or output over 10 lines starts folded once its block finished or failed. A block from the
-notebook file folds as a whole and hides every button with its script: Run, "Run and let read", Reject and
-the note; unfold it to run it. Its script has no fold of its own.
-A block an agent proposed does not fold, so it stays in view to review. "Fold all" folds every other block,
-"Unfold all" opens every block and part. Folds are kept per block in this browser, not on the server.
-
-## One-off
-
-The One-off page holds blocks outside any notebook, newest at the top, and keeps the last 100: a new block
-drops the oldest one that is not queued or running, with its output. The page holds more than 100 only when
-too few blocks are idle to drop. Reject and Delete take a block off the page at once.
-
-Any agent with the agent token proposes one with `propose_one_off_block(agent, session, code, name,
-description, why)`, with no join; `agent` is a label it gives itself. The session is a saved one from
-`list_sessions`. A name is used once among the kept blocks. `read_one_off_block(name)` reads an agent's block
-by name, its output only after "Let agent read"; a block you wrote reads as removed.
-`rerun_one_off_block(agent, name, why)` asks to run a block that has run again: the block moves to the top,
-shows the why and the last run's output above its code, and waits for Run; Reject puts the last run back and
-returns the block to its place. Run again from the page moves a block to the top too. The session's run
-and read policies apply as in a notebook. Variables come from the profile picked on the page, and
-`list_variables` with no token lists them.
+Script and output fold separately. A finished section longer than ten lines starts folded.
 
 ## Test
 
@@ -95,20 +71,7 @@ for `icon-maskable.svg` to `icon-maskable-512.png`).
 
 ## Data
 
-`$AI_DEV_HOME/notebooks/<name>.md` holds blocks only, never output. The file may change on disk, for example
-from git: ai-dev compares it with the text it last read or wrote when the notebook page opens and before every
-write. A press (Run, Run again, Start and run, a new block, Reject, Delete) that finds it changed loads it and
-does nothing else: `<name>.md changed on disk. It was loaded again and nothing ran.` Blocks are matched by id
-and follow the file's order. A block's name, description and why are the `Name:`, `Description:` and `Why:`
-lines directly above it. A block whose code, session, name, description and why did not change keeps its state
-and output, one whose text changed becomes saved, one the file no longer has leaves the page, and a queued or
-running block keeps running. A file with a block that has no id, an id used twice, an id another notebook
-holds, an id with more than letters, digits, `-` and `_`, a name used twice, or a name that is not a-z, 0-9,
-`-` and `_` within 40 characters is not loaded, nor is a file that went missing: the notebook
-keeps its blocks and ai-dev does not write that file until it is fixed. Creating a notebook whose file exists
-loads that file.
-
-`$AI_DEV_HOME/one-off.json` (mode 0600) holds the kept one-off blocks with their masked output, written on
+`$AI_DEV_HOME/one-off.json` (mode 0600) holds the kept blocks with their masked output, written on
 every change to one. After a restart a block that was queued or running loads as failed, with the output
 `ai-dev stopped while it ran`.
 
@@ -146,11 +109,10 @@ less, keeps the block running, and the rest is dropped once it ends. This works 
 this machine. In a shell opened over ssh or as another user, the rest still runs when the program catches Ctrl-C.
 After an interrupt the end marker is typed again in every session.
 
-A notebook reopened after a restart shows its blocks as `saved`: they hold code only and need a click to run again.
 
 ## Terminal
 
-A running session's `Terminal ↗` link, in the notebook and on the Sessions page, opens `/sessions/<name>/terminal`
+A running session's `Terminal ↗` link, in Blocks and on the Sessions page, opens `/sessions/<name>/terminal`
 in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`, and what you type while a block
 runs lands in that block's output, as the banner says. While a page terminal is open the session fits the page;
 after the last one closes it goes back to 220×50, also when ai-dev starts again. A program that redraws on resize

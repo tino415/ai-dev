@@ -23,8 +23,8 @@ async fn harness_with_bash_session() -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let socket = format!("aidev-test-{}", short_id());
     let core = Core::open(dir.path(), "http://localhost:7471", &socket).unwrap();
-    core.create_notebook("nb").unwrap();
     let mut def = SessionDef::from_preset("sh", Preset::Bash, "bash --norc", &[]);
+    def.profile = Some("nb".into());
     def.block_timeout_secs = Some(20);
     core.save_session(def).unwrap();
     core.start_session("sh").await.unwrap();
@@ -32,7 +32,7 @@ async fn harness_with_bash_session() -> Harness {
 }
 
 async fn run_block(core: &Arc<Core>, code: &str) -> Block {
-    let block = core.add_block("nb", "sh", code, HUMAN).unwrap();
+    let block = core.add_my_block("sh", code, "", "").unwrap();
     core.approve_run(&block.id, None, None).unwrap();
     block
 }
@@ -128,7 +128,7 @@ async fn the_value_reaches_no_file_under_the_data_directory() {
 #[tokio::test]
 async fn hidden_input_is_refused_for_a_block_that_is_not_running() {
     let h = harness_with_bash_session().await;
-    let block = h.core.add_block("nb", "sh", "echo hi", HUMAN).unwrap();
+    let block = h.core.add_my_block("sh", "echo hi", "", "").unwrap();
     assert!(h.core.send_hidden_input(&block.id, "x").await.is_err());
     assert!(h.core.interrupt_block(&block.id).await.is_err());
 }
@@ -161,7 +161,7 @@ async fn block_text_and_secret_values_appear_in_no_process_argument_list() {
     let h = harness_with_bash_session().await;
     h.core
         .set_variable(
-            ai_dev::core::VariableScope::Notebook("nb".into()),
+            ai_dev::core::VariableScope::Profile("nb".into()),
             "pw",
             "needle-secret-value",
             true,
@@ -214,11 +214,15 @@ async fn hidden_input_takes_back_a_one_click_release() {
     let h = harness_with_bash_session().await;
     let block = h
         .core
-        .add_block(
-            "nb",
+        .propose_block(
             "sh",
             ASKS_FOR_A_PASSWORD_AND_DISCARDS_TYPED_AHEAD_TEXT,
             "agent-a",
+            &ai_dev::core::Explanation {
+                name: "input",
+                description: "Ask for input",
+                why: "Test masking",
+            },
         )
         .unwrap();
     h.core
