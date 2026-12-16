@@ -734,3 +734,158 @@ async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
         assert_eq!(response.status(), status);
     }
 }
+
+#[tokio::test]
+async fn read_waits_for_the_run_and_release_before_returning_output() {
+    use std::time::Duration;
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset(
+            "sh",
+            Preset::Bash,
+            "bash --norc",
+            &[],
+        ))
+        .unwrap();
+    s.core.start_session("sh").await.unwrap();
+    let [propose, ..] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+            .await
+            .1,
+    );
+    let id = proposed["block_id"].as_str().unwrap();
+    let read = s.call_tool(
+        Some(&s.static_token),
+        "read_block",
+        json!({"name":"load","wait_seconds":30}),
+    );
+    tokio::pin!(read);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut read)
+            .await
+            .is_err()
+    );
+    s.core.approve_run_and_release(id, None, None).unwrap();
+    let (_, reply) = tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .unwrap();
+    let result = Server::tool_text(&reply);
+    assert_eq!(result["state"], "finished");
+    assert_eq!(result["output"]["text"], "load-42");
+}
+
+#[tokio::test]
+async fn one_second_read_times_out_waiting_for_run() {
+    let s = server().await;
+    with_a_session(&s).await;
+    let [propose, ..] = one_off_calls();
+    s.call_tool(Some(&s.static_token), propose.0, propose.1)
+        .await;
+    let start = std::time::Instant::now();
+    let (_, reply) = s
+        .call_tool(
+            Some(&s.static_token),
+            "read_block",
+            json!({"name":"load","wait_seconds":1}),
+        )
+        .await;
+    let elapsed = start.elapsed().as_secs_f64();
+    assert!((1.0..3.0).contains(&elapsed), "{elapsed}");
+    let result = Server::tool_text(&reply);
+    assert_eq!(result["state"], "pending");
+    assert_eq!(result["output"], "waiting for the owner to run the block");
+}
+
+#[tokio::test]
+async fn waiting_read_stays_with_the_original_block_when_its_name_is_reused() {
+    use std::time::Duration;
+    let s = server().await;
+    with_a_session(&s).await;
+    let [propose, ..] = one_off_calls();
+    let proposed = Server::tool_text(
+        &s.call_tool(Some(&s.static_token), propose.0, propose.1.clone())
+            .await
+            .1,
+    );
+    let first = proposed["block_id"].as_str().unwrap();
+    let read = s.core.read_block("load", 30);
+    tokio::pin!(read);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut read)
+            .await
+            .is_err()
+    );
+    s.core
+        .reject_block(first, Some("use another session".into()))
+        .unwrap();
+    s.call_tool(Some(&s.static_token), propose.0, propose.1)
+        .await;
+    let block = tokio::time::timeout(Duration::from_secs(1), read)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(block.id, first);
+    assert_eq!(block.state, BlockState::Rejected);
+    assert_eq!(block.note.as_deref(), Some("use another session"));
+}
+
+#[tokio::test]
+async fn a_waiting_read_stays_pending_until_hidden_or_removed() {
+    use std::time::Duration;
+    let s = server().await;
+    s.core
+        .save_session(SessionDef::from_preset(
+            "sh",
+            Preset::Bash,
+            "bash --norc",
+            &[],
+        ))
+        .unwrap();
+    s.core.start_session("sh").await.unwrap();
+    for hide in [true, false] {
+        let [propose, ..] = one_off_calls();
+        let reply = Server::tool_text(
+            &s.call_tool(Some(&s.static_token), propose.0, propose.1)
+                .await
+                .1,
+        );
+        let id = reply["block_id"].as_str().unwrap();
+        let mut changes = s.core.subscribe();
+        s.core.approve_run(id, None, None).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while s.core.block(id).unwrap().state != BlockState::Finished {
+                changes.recv().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        let read = s.call_tool(
+            Some(&s.static_token),
+            "read_block",
+            json!({"name":"load","wait_seconds":30}),
+        );
+        tokio::pin!(read);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut read)
+                .await
+                .is_err()
+        );
+        if hide {
+            s.core.decide_read(id, ReadDecision::Hidden).unwrap()
+        } else {
+            s.core.delete_block(id).unwrap()
+        }
+        let (_, reply) = tokio::time::timeout(Duration::from_secs(2), read)
+            .await
+            .unwrap();
+        let result = Server::tool_text(&reply);
+        if hide {
+            assert_eq!(result["output"], "the owner kept the output hidden");
+            s.core.delete_block(id).unwrap()
+        } else {
+            assert_eq!(result["state"], "removed")
+        }
+        assert!(!result.to_string().contains("load-42"));
+    }
+}
