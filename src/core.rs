@@ -9,7 +9,6 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::model::*;
-use crate::notebook_file::{self, Labels};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
 
@@ -38,20 +37,7 @@ pub enum Change {
     Block { home: Home, id: String },
     BlockMoved { home: Home, id: String },
     Sessions,
-    Proposals,
-    Agents { notebook: String },
     Variables,
-    NotebookLoaded { notebook: String },
-}
-
-pub struct Admission {
-    pub notebook: String,
-    pub agent: String,
-}
-
-pub enum JoinOutcome {
-    Pending { approve_link: String },
-    Token(String),
 }
 
 pub struct Explanation<'a> {
@@ -64,23 +50,8 @@ struct State {
     persisted: Persisted,
     vars: Variables,
     blocks: Vec<Block>,
-    files: HashMap<String, NotebookFile>,
     last_activity: HashMap<String, Instant>,
-    proposals: Vec<SessionProposal>,
-    joins: Vec<JoinRequest>,
     running: HashMap<String, RunningBlock>,
-}
-
-#[derive(Default)]
-struct NotebookFile {
-    text_as_last_read_or_written: String,
-    unloadable: Option<String>,
-}
-
-enum OnDisk {
-    AsRemembered,
-    LoadedAgain,
-    Unloadable(String),
 }
 
 struct RunningBlock {
@@ -165,12 +136,8 @@ pub fn hash_token(token: &str) -> String {
 
 impl Core {
     pub fn open(dir: &Path, origin: &str, tmux_socket: &str) -> Result<Arc<Core>> {
-        create_private_dir(&dir.join("notebooks"))?;
         create_private_dir(&dir.join("buttons"))?;
-        let mut persisted: Persisted = read_json(&dir.join("state.json"))?;
-        for notebook in persisted.notebooks.iter_mut() {
-            keep_the_latest_token_per_agent(notebook);
-        }
+        let persisted: Persisted = read_json(&dir.join("state.json"))?;
         let vars: Variables = read_json(&dir.join("variables.json"))?;
         let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
         let mut blocks = one_offs_after_a_restart(one_off);
@@ -183,10 +150,7 @@ impl Core {
                 persisted,
                 vars,
                 blocks,
-                files: HashMap::new(),
                 last_activity: HashMap::new(),
-                proposals: Vec::new(),
-                joins: Vec::new(),
                 running: HashMap::new(),
             }),
             session_locks: Mutex::new(HashMap::new()),
@@ -194,17 +158,6 @@ impl Core {
             changes: broadcast::channel(CHANGES_BUFFERED).0,
             changes_sent: AtomicU64::new(0),
         };
-        let mut state = core.state();
-        let names: Vec<String> = state
-            .persisted
-            .notebooks
-            .iter()
-            .map(|n| n.name.clone())
-            .collect();
-        for name in names {
-            core.compare_with_disk(&mut state, &name);
-        }
-        drop(state);
         Ok(Arc::new(core))
     }
 
@@ -239,79 +192,6 @@ impl Core {
     fn notify(&self, change: Change) {
         self.changes_sent.fetch_add(1, Ordering::SeqCst);
         let _ = self.changes.send(change);
-    }
-
-    pub fn notebook_file(&self, notebook: &str) -> PathBuf {
-        notebook_path(&self.dir, notebook)
-    }
-
-    // notebooks
-
-    pub fn create_notebook(&self, name: &str) -> Result<()> {
-        if !valid_name(name) {
-            return Err("names use a-z, 0-9, - and _".into());
-        }
-        let mut state = self.state();
-        if state.persisted.notebooks.iter().any(|n| n.name == name) {
-            return Err(format!("notebook {name} exists"));
-        }
-        state.persisted.notebooks.push(Notebook {
-            name: name.to_string(),
-            ..Notebook::default()
-        });
-        self.save_state(&state)?;
-        if self.notebook_file(name).exists() {
-            self.compare_with_disk(&mut state, name);
-            return Ok(());
-        }
-        self.save_notebook(&mut state, name)
-    }
-
-    pub fn load_notebook_file_if_changed(&self, notebook: &str) {
-        self.compare_with_disk(&mut self.state(), notebook);
-    }
-
-    pub fn notebook_file_error(&self, notebook: &str) -> Option<String> {
-        self.state()
-            .files
-            .get(notebook)
-            .and_then(|file| file.unloadable.clone())
-    }
-
-    pub fn notebooks(&self) -> Vec<Notebook> {
-        self.state().persisted.notebooks.clone()
-    }
-
-    pub fn notebook(&self, name: &str) -> Option<Notebook> {
-        self.state()
-            .persisted
-            .notebooks
-            .iter()
-            .find(|n| n.name == name)
-            .cloned()
-    }
-
-    pub fn set_notebook_profile(&self, name: &str, profile: Option<String>) -> Result<()> {
-        let mut state = self.state();
-        let notebook = notebook_mut(&mut state, name)?;
-        notebook.profile = profile.filter(|p| !p.is_empty());
-        self.save_state(&state)?;
-        self.notify(Change::Variables);
-        Ok(())
-    }
-
-    pub fn use_session(&self, notebook: &str, session: &str) -> Result<()> {
-        let mut state = self.state();
-        if !state.persisted.sessions.iter().any(|s| s.name == session) {
-            return Err("unknown session".into());
-        }
-        let entry = notebook_mut(&mut state, notebook)?;
-        if !entry.sessions.iter().any(|s| s == session) {
-            entry.sessions.push(session.to_string());
-        }
-        self.save_state(&state)?;
-        self.notify(Change::Sessions);
-        Ok(())
     }
 
     // sessions
@@ -390,7 +270,7 @@ impl Core {
         }
         self.tmux.start(name).await?;
         self.touch(name);
-        let set = self.effective_variables(def.profile.as_deref(), "");
+        let set = vars::effective(&self.state().vars, def.profile.as_deref());
         let started = match self.run_start_sequence(&def, &set).await {
             Ok(()) => self.outlive_start(name).await,
             failed => failed,
@@ -495,115 +375,14 @@ impl Core {
         }
     }
 
-    pub fn propose_session(
-        &self,
-        notebook: &str,
-        agent: &str,
-        def: SessionDef,
-        why: &str,
-    ) -> Result<SessionProposal> {
-        if !valid_name(&def.name) {
-            return Err("names use a-z, 0-9, - and _".into());
-        }
-        if self.session(&def.name).is_some() {
-            return Err(format!("session {} already exists", def.name));
-        }
-        let proposal = SessionProposal {
-            id: short_id(),
-            by: agent.to_string(),
-            notebook: notebook.to_string(),
-            why: required_why(why)?,
-            def,
-        };
-        self.state().proposals.push(proposal.clone());
-        self.notify(Change::Proposals);
-        Ok(proposal)
-    }
-
-    pub fn proposals(&self) -> Vec<SessionProposal> {
-        self.state().proposals.clone()
-    }
-
-    pub fn notebook_proposals(&self, notebook: &str) -> Vec<SessionProposal> {
-        self.state()
-            .proposals
-            .iter()
-            .filter(|p| p.notebook == notebook)
-            .cloned()
-            .collect()
-    }
-
-    pub async fn approve_proposal(&self, id: &str) -> Result<()> {
-        let proposal = self.take_proposal(id)?;
-        let name = proposal.def.name.clone();
-        if self.session(&name).is_some() {
-            return Err(format!("session {name} already exists"));
-        }
-        self.save_session(proposal.def)?;
-        self.use_session(&proposal.notebook, &name)?;
-        self.start_session(&name).await
-    }
-
-    pub fn reject_proposal(&self, id: &str) -> Result<()> {
-        self.take_proposal(id).map(|_| ())
-    }
-
-    fn take_proposal(&self, id: &str) -> Result<SessionProposal> {
-        let mut state = self.state();
-        let position = state
-            .proposals
-            .iter()
-            .position(|p| p.id == id)
-            .ok_or("unknown proposal")?;
-        let proposal = state.proposals.remove(position);
-        self.notify(Change::Proposals);
-        Ok(proposal)
-    }
-
-    // variables
-
     pub fn variables(&self) -> Variables {
         self.state().vars.clone()
     }
 
-    pub fn effective_variables(&self, profile: Option<&str>, notebook: &str) -> VariableSet {
-        vars::effective(&self.state().vars, profile, notebook)
+    pub fn session_variables(&self, session: &str) -> Result<VariableSet> {
+        let def = self.session(session).ok_or("unknown session")?;
+        Ok(vars::effective(&self.state().vars, def.profile.as_deref()))
     }
-
-    pub fn notebook_variables(&self, notebook: &str) -> VariableSet {
-        let profile = self.notebook(notebook).and_then(|n| n.profile);
-        self.effective_variables(profile.as_deref(), notebook)
-    }
-
-    pub fn one_off_variables(&self) -> VariableSet {
-        self.effective_variables(self.one_off_profile().as_deref(), "")
-    }
-
-    fn variables_of(&self, block: &Block) -> VariableSet {
-        match &block.home {
-            Home::Button => self.effective_variables(
-                self.session(&block.session)
-                    .and_then(|d| d.profile)
-                    .as_deref(),
-                "",
-            ),
-            Home::Notebook(notebook) => self.notebook_variables(notebook),
-            Home::OneOff => self.one_off_variables(),
-        }
-    }
-
-    pub fn one_off_profile(&self) -> Option<String> {
-        self.state().persisted.one_off_profile.clone()
-    }
-
-    pub fn set_one_off_profile(&self, profile: Option<String>) -> Result<()> {
-        let mut state = self.state();
-        state.persisted.one_off_profile = profile.filter(|p| !p.is_empty());
-        self.save_state(&state)?;
-        self.notify(Change::Variables);
-        Ok(())
-    }
-
     pub fn create_profile(&self, name: &str) -> Result<()> {
         if !valid_name(name) {
             return Err("names use a-z, 0-9, - and _".into());
@@ -625,9 +404,6 @@ impl Core {
             VariableScope::Profile(profile) => {
                 state.vars.profiles.entry(profile.clone()).or_default()
             }
-            VariableScope::Notebook(notebook) => {
-                state.vars.notebooks.entry(notebook.clone()).or_default()
-            }
         };
         set.insert(
             name.to_string(),
@@ -643,7 +419,6 @@ impl Core {
         let mut state = self.state();
         let set = match &scope {
             VariableScope::Profile(profile) => state.vars.profiles.get_mut(profile),
-            VariableScope::Notebook(notebook) => state.vars.notebooks.get_mut(notebook),
         };
         if let Some(set) = set {
             set.remove(name);
@@ -652,15 +427,6 @@ impl Core {
     }
 
     // blocks
-
-    pub fn blocks(&self, notebook: &str) -> Vec<Block> {
-        self.state()
-            .blocks
-            .iter()
-            .filter(|b| b.is_in(notebook))
-            .cloned()
-            .collect()
-    }
 
     pub fn one_off_blocks_oldest_first(&self) -> Vec<Block> {
         self.state()
@@ -671,7 +437,7 @@ impl Core {
             .collect()
     }
 
-    pub fn agents_one_off_block_named(&self, name: &str) -> Option<Block> {
+    pub fn agents_block_named(&self, name: &str) -> Option<Block> {
         let state = self.state();
         agents_one_off_named(&state, name).cloned()
     }
@@ -680,30 +446,7 @@ impl Core {
         self.state().blocks.iter().find(|b| b.id == id).cloned()
     }
 
-    pub fn add_block(
-        self: &Arc<Self>,
-        notebook: &str,
-        session: &str,
-        code: &str,
-        author: &str,
-    ) -> Result<Block> {
-        let home = Home::Notebook(notebook.to_string());
-        self.insert_block(home, session, code, author, Labels::default())
-    }
-
     pub fn add_my_block(
-        self: &Arc<Self>,
-        notebook: &str,
-        session: &str,
-        code: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<Block> {
-        let home = Home::Notebook(notebook.to_string());
-        self.insert_block(home, session, code, HUMAN, my_labels(name, description))
-    }
-
-    pub fn add_my_one_off_block(
         self: &Arc<Self>,
         session: &str,
         code: &str,
@@ -715,18 +458,6 @@ impl Core {
     }
 
     pub fn propose_block(
-        self: &Arc<Self>,
-        notebook: &str,
-        session: &str,
-        code: &str,
-        agent: &str,
-        explanation: &Explanation,
-    ) -> Result<Block> {
-        let home = Home::Notebook(notebook.to_string());
-        self.insert_block(home, session, code, agent, agent_labels(explanation)?)
-    }
-
-    pub fn propose_one_off_block(
         self: &Arc<Self>,
         session: &str,
         code: &str,
@@ -757,31 +488,14 @@ impl Core {
             .find(|s| s.name == session)
             .map(|s| s.run_policy)
             .ok_or("unknown session")?;
-        if let Home::Notebook(notebook) = &home {
-            notebook_mut(&mut state, notebook)?;
-            self.file_as_remembered(&mut state, notebook)?;
-        }
         if let Some(name) = &labels.name {
             check_block_name(name)?;
             name_free_in(&state, &home, name)?;
         }
-        let first_use = match &home {
-            Home::Notebook(notebook) => {
-                let entry = notebook_mut(&mut state, notebook)?;
-                let first_use = !entry.sessions.iter().any(|s| s == session);
-                if first_use {
-                    entry.sessions.push(session.to_string());
-                }
-                first_use
-            }
-            Home::OneOff | Home::Button => false,
-        };
         let mut block = Block::new(home.clone(), session, &normalize_newlines(code), author);
         block.name = labels.name;
-        block.description = labels
-            .description
-            .map(|description| notebook_file::one_line(&description));
-        block.why = labels.why.map(|why| notebook_file::one_line(&why));
+        block.description = labels.description.map(|description| one_line(&description));
+        block.why = labels.why.map(|why| one_line(&why));
         let auto = block.proposed_by_agent() && policy == Policy::Auto;
         if auto {
             block.state = BlockState::Queued;
@@ -790,12 +504,7 @@ impl Core {
             supersede_rejected_one_offs_named(&mut state, name);
         }
         state.blocks.push(block.clone());
-        let dropped = match home {
-            Home::OneOff => drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id),
-            Home::Notebook(_) | Home::Button => Vec::new(),
-        };
-        self.save_state(&state)?;
-        self.save_notebook_of(&mut state, &home)?;
+        let dropped = drop_the_oldest_one_offs_past_the_kept(&mut state, &block.id);
         drop(state);
         self.notify_block_added(&home, &block.id);
         for id in dropped {
@@ -803,9 +512,6 @@ impl Core {
                 home: Home::OneOff,
                 id,
             });
-        }
-        if first_use {
-            self.notify(Change::Sessions);
         }
         if auto {
             self.spawn_execution(&block.id);
@@ -815,7 +521,6 @@ impl Core {
 
     pub fn rerun_block(self: &Arc<Self>, id: &str) -> Result<()> {
         let mut state = self.state();
-        self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
         if block.home == Home::Button {
             return Err("Run this file from Buttons".into());
@@ -844,7 +549,7 @@ impl Core {
         why: &str,
     ) -> Result<Block> {
         check_agent_name(agent)?;
-        let why = notebook_file::one_line(&required_why(why)?);
+        let why = one_line(&required_why(why)?);
         let mut state = self.state();
         let block = agents_one_off_named(&state, name).ok_or_else(|| no_kept_one_off(name))?;
         let id = block.id.clone();
@@ -893,7 +598,6 @@ impl Core {
     pub async fn start_and_run(self: &Arc<Self>, id: &str) -> Result<()> {
         let block = {
             let mut state = self.state();
-            self.block_file_as_remembered(&mut state, id)?;
             block_mut(&mut state, id)?.clone()
         };
         if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
@@ -943,8 +647,7 @@ impl Core {
         note: Option<String>,
         release_when_done: bool,
     ) -> Result<()> {
-        let mut state = self.state();
-        self.block_file_as_remembered(&mut state, id)?;
+        let state = self.state();
         self.queue_run(state, id, edited_code, note, release_when_done)
     }
 
@@ -972,7 +675,6 @@ impl Core {
         block.state = BlockState::Queued;
         block.session_stopped = false;
         let home = block.home.clone();
-        self.save_notebook_of(&mut state, &home)?;
         drop(state);
         self.notify_block(&home, id);
         self.spawn_execution(id);
@@ -981,7 +683,6 @@ impl Core {
 
     pub fn reject_block(&self, id: &str, note: Option<String>) -> Result<()> {
         let mut state = self.state();
-        self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
         let note = note.filter(|n| !n.trim().is_empty());
         if block.is_one_off() && block.state == BlockState::Rejected {
@@ -1007,7 +708,6 @@ impl Core {
                 block.note = note;
             }
         }
-        self.save_notebook_of(&mut state, &home)?;
         drop(state);
         self.notify_block(&home, id);
         if moved_back {
@@ -1023,7 +723,6 @@ impl Core {
         note: String,
     ) -> Result<()> {
         block_mut(&mut state, id)?.note = Some(note);
-        self.save_notebook_of(&mut state, &Home::OneOff)?;
         drop(state);
         self.notify_block(&Home::OneOff, id);
         Ok(())
@@ -1034,7 +733,6 @@ impl Core {
         if block_mut(&mut state, id)?.state == BlockState::Deleted {
             return Ok(());
         }
-        self.block_file_as_remembered(&mut state, id)?;
         let block = block_mut(&mut state, id)?;
         let rejected_one_off = block.is_one_off() && block.state == BlockState::Rejected;
         if !(rejected_one_off || matches!(block.state, BlockState::Finished | BlockState::Failed)) {
@@ -1046,21 +744,7 @@ impl Core {
             self.notify_block(&Home::OneOff, id);
             return Ok(());
         }
-        block.state = BlockState::Deleted;
-        block.code.clear();
-        block.output = None;
-        block.note = None;
-        block.name = None;
-        block.description = None;
-        block.why = None;
-        block.proposed_code = None;
-        block.read = ReadDecision::Undecided;
-        block.hidden_input_sent = false;
-        let home = block.home.clone();
-        self.save_notebook_of(&mut state, &home)?;
-        drop(state);
-        self.notify_block(&home, id);
-        Ok(())
+        Err("only a regular block can be deleted".into())
     }
 
     pub fn decide_read(&self, id: &str, decision: ReadDecision) -> Result<()> {
@@ -1118,7 +802,6 @@ impl Core {
 
     fn save_runs(&self, home: &Home) {
         let file = match home {
-            Home::Notebook(_) => return,
             Home::OneOff => ONE_OFF_FILE,
             Home::Button => BUTTON_FILE,
         };
@@ -1155,7 +838,7 @@ impl Core {
             let _ = self.set_session_stopped(id, true);
             return;
         }
-        let set = self.variables_of(&block);
+        let set = vars::effective(&self.state().vars, def.profile.as_deref());
         let lock = self.session_lock(&def.name);
         let _guard = lock.lock().await;
         if !self.start_running(id) {
@@ -1502,137 +1185,6 @@ impl Core {
             .clone()
     }
 
-    // agents
-
-    pub fn request_join(&self, notebook: &str, agent: &str) -> Result<JoinOutcome> {
-        check_agent_name(agent)?;
-        let mut state = self.state();
-        notebook_mut(&mut state, notebook)?;
-        let existing = state.joins.iter_mut().find(|j| {
-            j.notebook == notebook && j.agent == agent && !matches!(j.status, JoinStatus::Delivered)
-        });
-        match existing {
-            Some(join) => match join.status.clone() {
-                JoinStatus::Approved { token } => {
-                    join.status = JoinStatus::Delivered;
-                    Ok(JoinOutcome::Token(token))
-                }
-                _ => Ok(self.pending_outcome(notebook, &join.id)),
-            },
-            None => {
-                let join = JoinRequest {
-                    id: short_id(),
-                    notebook: notebook.to_string(),
-                    agent: agent.to_string(),
-                    status: JoinStatus::Pending,
-                };
-                let outcome = self.pending_outcome(notebook, &join.id);
-                state.joins.push(join);
-                drop(state);
-                self.notify(Change::Agents {
-                    notebook: notebook.to_string(),
-                });
-                Ok(outcome)
-            }
-        }
-    }
-
-    fn pending_outcome(&self, notebook: &str, join_id: &str) -> JoinOutcome {
-        JoinOutcome::Pending {
-            approve_link: format!("{}/n/{}#join-{}", self.origin, notebook, join_id),
-        }
-    }
-
-    pub fn pending_joins(&self, notebook: &str) -> Vec<JoinRequest> {
-        self.state()
-            .joins
-            .iter()
-            .filter(|j| j.notebook == notebook && matches!(j.status, JoinStatus::Pending))
-            .cloned()
-            .collect()
-    }
-
-    pub fn approve_join(&self, id: &str) -> Result<()> {
-        let mut state = self.state();
-        let join = state
-            .joins
-            .iter_mut()
-            .find(|j| j.id == id && matches!(j.status, JoinStatus::Pending))
-            .ok_or("unknown join request")?;
-        let token = secret_token();
-        join.status = JoinStatus::Approved {
-            token: token.clone(),
-        };
-        let (notebook, agent) = (join.notebook.clone(), join.agent.clone());
-        let entry = notebook_mut(&mut state, &notebook)?;
-        entry.tokens.retain(|t| t.agent != agent);
-        entry.tokens.push(NotebookToken {
-            id: short_id(),
-            agent,
-            hash: hash_token(&token),
-        });
-        self.save_state(&state)?;
-        drop(state);
-        self.notify(Change::Agents { notebook });
-        Ok(())
-    }
-
-    pub fn deny_join(&self, id: &str) -> Result<()> {
-        let mut state = self.state();
-        let notebook = state
-            .joins
-            .iter()
-            .find(|j| j.id == id)
-            .map(|j| j.notebook.clone());
-        state.joins.retain(|j| j.id != id);
-        drop(state);
-        if let Some(notebook) = notebook {
-            self.notify(Change::Agents { notebook });
-        }
-        Ok(())
-    }
-
-    pub fn revoke_token(&self, notebook: &str, token_id: &str) -> Result<()> {
-        let mut state = self.state();
-        notebook_mut(&mut state, notebook)?
-            .tokens
-            .retain(|t| t.id != token_id);
-        self.save_state(&state)?;
-        drop(state);
-        self.notify(Change::Agents {
-            notebook: notebook.to_string(),
-        });
-        Ok(())
-    }
-
-    pub fn join_notebook_of(&self, join_id: &str) -> Option<String> {
-        self.state()
-            .joins
-            .iter()
-            .find(|j| j.id == join_id)
-            .map(|j| j.notebook.clone())
-    }
-
-    pub fn admit(&self, token: &str) -> Option<Admission> {
-        let hash = hash_token(token);
-        self.state()
-            .persisted
-            .notebooks
-            .iter()
-            .find_map(|notebook| {
-                notebook
-                    .tokens
-                    .iter()
-                    .find(|t| t.hash == hash)
-                    .map(|t| Admission {
-                        notebook: notebook.name.clone(),
-                        agent: t.agent.clone(),
-                    })
-            })
-    }
-
-    // passkeys
-
     pub fn passkeys(&self) -> Vec<webauthn_rs::prelude::Passkey> {
         self.state().persisted.passkeys.clone()
     }
@@ -1665,94 +1217,10 @@ impl Core {
         self.notify(Change::Variables);
         Ok(())
     }
-
-    fn save_notebook(&self, state: &mut State, notebook: &str) -> Result<()> {
-        let blocks: Vec<Block> = state
-            .blocks
-            .iter()
-            .filter(|b| b.is_in(notebook))
-            .cloned()
-            .collect();
-        let text = notebook_file::serialize(notebook, &blocks);
-        std::fs::write(notebook_path(&self.dir, notebook), &text).map_err(|e| e.to_string())?;
-        state.files.insert(
-            notebook.to_string(),
-            NotebookFile {
-                text_as_last_read_or_written: text,
-                unloadable: None,
-            },
-        );
-        Ok(())
-    }
-
-    fn save_notebook_of(&self, state: &mut State, home: &Home) -> Result<()> {
-        match home {
-            Home::Notebook(notebook) => self.save_notebook(state, notebook),
-            Home::OneOff | Home::Button => Ok(()),
-        }
-    }
-
-    fn block_file_as_remembered(&self, state: &mut State, block_id: &str) -> Result<()> {
-        match block_mut(state, block_id)?.home.clone() {
-            Home::Notebook(notebook) => self.file_as_remembered(state, &notebook),
-            Home::OneOff | Home::Button => Ok(()),
-        }
-    }
-
-    fn file_as_remembered(&self, state: &mut State, notebook: &str) -> Result<()> {
-        match self.compare_with_disk(state, notebook) {
-            OnDisk::AsRemembered => Ok(()),
-            OnDisk::LoadedAgain => Err(format!(
-                "{notebook}.md changed on disk. It was loaded again and nothing ran."
-            )),
-            OnDisk::Unloadable(error) => Err(error),
-        }
-    }
-
-    fn compare_with_disk(&self, state: &mut State, notebook: &str) -> OnDisk {
-        let remembered = state.files.remove(notebook).unwrap_or_default();
-        let checked = read_notebook_text(
-            &self.dir,
-            notebook,
-            &remembered.text_as_last_read_or_written,
-        )
-        .and_then(|text| loadable_blocks(state, notebook, &text).map(|saved| (text, saved)));
-        let (on_disk, text) = match checked {
-            Ok((text, _)) if text == remembered.text_as_last_read_or_written => {
-                (OnDisk::AsRemembered, text)
-            }
-            Ok((text, saved)) => {
-                load_blocks(state, notebook, saved);
-                (OnDisk::LoadedAgain, text)
-            }
-            Err(error) => (
-                OnDisk::Unloadable(error),
-                remembered.text_as_last_read_or_written,
-            ),
-        };
-        let unloadable = match &on_disk {
-            OnDisk::Unloadable(error) => Some(error.clone()),
-            _ => None,
-        };
-        if matches!(on_disk, OnDisk::LoadedAgain) || unloadable != remembered.unloadable {
-            self.notify(Change::NotebookLoaded {
-                notebook: notebook.to_string(),
-            });
-        }
-        state.files.insert(
-            notebook.to_string(),
-            NotebookFile {
-                text_as_last_read_or_written: text,
-                unloadable,
-            },
-        );
-        on_disk
-    }
 }
 
 pub enum VariableScope {
     Profile(String),
-    Notebook(String),
 }
 
 enum Ended {
@@ -1892,115 +1360,12 @@ fn without_typed_ahead_echo<'a>(line: &'a str, typed: &str) -> Option<Cow<'a, st
     (!output.is_empty()).then_some(Cow::Owned(output))
 }
 
-fn notebook_mut<'a>(state: &'a mut State, name: &str) -> Result<&'a mut Notebook> {
-    state
-        .persisted
-        .notebooks
-        .iter_mut()
-        .find(|n| n.name == name)
-        .ok_or_else(|| format!("unknown notebook {name}"))
-}
-
 fn block_mut<'a>(state: &'a mut State, id: &str) -> Result<&'a mut Block> {
     state
         .blocks
         .iter_mut()
         .find(|b| b.id == id)
         .ok_or_else(|| "unknown block".to_string())
-}
-
-fn notebook_path(dir: &Path, notebook: &str) -> PathBuf {
-    dir.join("notebooks").join(format!("{notebook}.md"))
-}
-
-fn read_notebook_text(dir: &Path, notebook: &str, remembered: &str) -> Result<String> {
-    match std::fs::read_to_string(notebook_path(dir, notebook)) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && remembered.is_empty() => {
-            Ok(String::new())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(format!("{notebook}.md is missing"))
-        }
-        Err(e) => Err(format!("{notebook}.md: {e}")),
-    }
-}
-
-fn loadable_blocks(
-    state: &State,
-    notebook: &str,
-    text: &str,
-) -> Result<Vec<notebook_file::SavedBlock>> {
-    let saved = notebook_file::parse(text).map_err(|error| error.message(notebook))?;
-    let elsewhere = saved.iter().find_map(|saved| {
-        state
-            .blocks
-            .iter()
-            .find(|b| !b.is_in(notebook) && b.id == saved.id)
-    });
-    match elsewhere {
-        Some(block) => Err(format!(
-            "{notebook}.md: block id {} is used in {}",
-            block.id,
-            where_it_lives(&block.home)
-        )),
-        None => Ok(saved),
-    }
-}
-
-fn where_it_lives(home: &Home) -> String {
-    match home {
-        Home::Notebook(notebook) => format!("notebook {notebook}"),
-        Home::OneOff => "a one-off block".to_string(),
-        Home::Button => "a button".into(),
-    }
-}
-
-fn load_blocks(state: &mut State, notebook: &str, saved: Vec<notebook_file::SavedBlock>) {
-    let (mut held, others): (Vec<Block>, Vec<Block>) = std::mem::take(&mut state.blocks)
-        .into_iter()
-        .partition(|b| b.is_in(notebook));
-    state.blocks = others;
-    let file_ids: std::collections::HashSet<String> =
-        saved.iter().map(|saved| saved.id.clone()).collect();
-    let dropped_ones_the_file_never_lists = held
-        .iter()
-        .filter(|b| b.state.is_dropped() && !file_ids.contains(&b.id))
-        .cloned()
-        .collect::<Vec<_>>();
-    for saved in saved {
-        let from_file = saved_block(notebook, saved);
-        let block = match held
-            .iter()
-            .position(|b| b.id == from_file.id)
-            .map(|at| held.swap_remove(at))
-        {
-            Some(held) if !held.state.is_dropped() && held.has_the_text_of(&from_file) => held,
-            Some(held) if matches!(held.state, BlockState::Queued | BlockState::Running) => Block {
-                code: from_file.code,
-                session: from_file.session,
-                name: from_file.name,
-                description: from_file.description,
-                why: from_file.why,
-                author: from_file.author,
-                ..held
-            },
-            _ => from_file,
-        };
-        state.blocks.push(block);
-    }
-    state.blocks.extend(dropped_ones_the_file_never_lists);
-}
-
-fn saved_block(notebook: &str, saved: notebook_file::SavedBlock) -> Block {
-    let home = Home::Notebook(notebook.to_string());
-    let mut block = Block::new(home, &saved.session, &saved.code, &saved.author);
-    block.id = saved.id;
-    block.name = saved.name;
-    block.description = saved.description;
-    block.why = saved.why;
-    block.state = BlockState::Saved;
-    block
 }
 
 fn one_offs_after_a_restart(saved: Vec<Block>) -> Vec<Block> {
@@ -2053,14 +1418,14 @@ fn supersede_rejected_one_offs_named(state: &mut State, name: &str) {
 
 fn no_kept_one_off(name: &str) -> String {
     format!(
-        "no kept one-off block is named {name}: the owner removed it, or it dropped as the oldest of the last {ONE_OFF_KEPT}"
+        "no kept block is named {name}: the owner removed it, or it dropped as the oldest of the last {ONE_OFF_KEPT}"
     )
 }
 
 fn rejected_one_off(name: &str, note: Option<&str>) -> String {
     match note {
-        Some(note) => format!("the owner rejected one-off block {name}: {note}"),
-        None => format!("the owner rejected one-off block {name}"),
+        Some(note) => format!("the owner rejected block {name}: {note}"),
+        None => format!("the owner rejected block {name}"),
     }
 }
 
@@ -2122,14 +1487,11 @@ fn name_free_in(state: &State, home: &Home, name: &str) -> Result<()> {
     match (holder, home) {
         (None, _) => Ok(()),
         (Some(_), Home::Button) => Err("duplicate button".into()),
-        (Some(_), Home::Notebook(_)) => Err(format!(
-            "name {name} is taken in this notebook, pick another"
-        )),
         (Some(holder), Home::OneOff) if holder.proposed_by_agent() => Err(format!(
-            "name {name} is taken by a kept one-off block; pick another, or ask to rerun that one"
+            "name {name} is taken by a kept block; pick another, or ask to rerun that one"
         )),
         (Some(_), Home::OneOff) => Err(format!(
-            "name {name} is taken by a kept one-off block; pick another"
+            "name {name} is taken by a kept block; pick another"
         )),
     }
 }
@@ -2159,8 +1521,7 @@ fn check_agent_name(agent: &str) -> Result<()> {
 
 pub fn page_of(home: &Home) -> String {
     match home {
-        Home::Notebook(notebook) => format!("/n/{notebook}"),
-        Home::OneOff => "/one-off".to_string(),
+        Home::OneOff => "/".to_string(),
         Home::Button => "/buttons".into(),
     }
 }
@@ -2192,15 +1553,6 @@ fn required_why(why: &str) -> Result<String> {
 
 fn unless_blank(text: &str) -> Option<&str> {
     Some(text.trim()).filter(|text| !text.is_empty())
-}
-
-fn keep_the_latest_token_per_agent(notebook: &mut Notebook) {
-    let mut seen = std::collections::HashSet::new();
-    notebook.tokens.reverse();
-    notebook
-        .tokens
-        .retain(|token| seen.insert(token.agent.clone()));
-    notebook.tokens.reverse();
 }
 
 fn normalize_newlines(code: &str) -> String {
@@ -2356,4 +1708,14 @@ impl Core {
         self.queue_run(state, &id, None, None, false)?;
         Ok(id)
     }
+}
+#[derive(Default)]
+pub struct Labels {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub why: Option<String>,
+}
+
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

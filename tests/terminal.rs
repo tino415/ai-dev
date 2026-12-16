@@ -38,7 +38,6 @@ async fn server_with_a_shell_session() -> Server {
     let core = Core::open(dir.path(), ORIGIN, &format!("aidev-test-{}", short_id())).unwrap();
     let auth = Arc::new(Auth::new(dir.path(), ORIGIN, &dir.path().join("agent_token")).unwrap());
     let cookie = auth.open_session().split(';').next().unwrap().to_string();
-    core.create_notebook("nb").unwrap();
     core.save_session(SessionDef::from_preset(
         "sh",
         Preset::Bash,
@@ -268,7 +267,7 @@ async fn the_page_hears_which_block_runs_and_when_the_session_stops() {
     })
     .await;
 
-    let block = server.core.add_block("nb", "sh", "sleep 3", HUMAN).unwrap();
+    let block = server.core.add_my_block("sh", "sleep 3", "", "").unwrap();
     server.core.approve_run(&block.id, None, None).unwrap();
     next_state(&mut socket, "the block running", |state| {
         state == &json!({ "running_block": block.id })

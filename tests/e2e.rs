@@ -174,7 +174,7 @@ impl Ui {
         self.click("#go").await;
         self.wait_until(
             "enrolled and signed in",
-            "location.pathname === '/' && !!document.querySelector('form[action=\"/notebooks\"]')",
+            "location.pathname === '/' && !!document.querySelector('#blocks')",
         )
         .await;
     }
@@ -352,18 +352,6 @@ async fn signed_in() -> (Server, Ui) {
     (server, ui)
 }
 
-async fn open_live_notebook(ui: &Ui, server: &Server, name: &str) {
-    ui.open(&server.url("/")).await;
-    ui.submit("form[action=\"/notebooks\"]", &[("name", name)])
-        .await;
-    ui.wait_until(
-        "the notebook listens for changes",
-        "document.documentElement.dataset.live === 'open'",
-    )
-    .await;
-    let _: bool = ui.eval("window.neverReloaded = true").await;
-}
-
 async fn assert_never_reloaded(ui: &Ui) {
     let same: bool = ui.eval("window.neverReloaded === true").await;
     assert!(same, "the page reloaded");
@@ -418,74 +406,19 @@ impl Agent {
         serde_json::from_str(tool_text).unwrap()
     }
 
-    async fn join(&self, ui: &Ui, notebook: &str, name: &str) -> String {
-        let pending = self
-            .call(
-                "join_notebook",
-                json!({ "notebook": notebook, "agent": name }),
-            )
-            .await;
-        let link = pending["approve_link"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{pending}"));
-        let join_id = link.rsplit("#join-").next().unwrap();
-        ui.click(&format!("#join-{join_id} button.ok")).await;
-        ui.wait_until(
-            "the join is admitted",
-            &format!("!document.getElementById('join-{join_id}')"),
-        )
-        .await;
-        let joined = self
-            .call(
-                "join_notebook",
-                json!({ "notebook": notebook, "agent": name }),
-            )
-            .await;
-        joined["token"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{joined}"))
-            .to_string()
-    }
-
-    async fn propose(&self, token: &str, code: &str, why: &str) -> String {
-        let name = format!("step-{}", ai_dev::model::short_id());
+    async fn propose(&self, name: &str, code: &str, why: &str) -> String {
         let explained = Explained {
             name: &name,
             description: "Runs one step of the test.",
             why,
         };
-        self.propose_explained(token, code, &explained).await
-    }
-
-    async fn propose_explained(
-        &self,
-        token: &str,
-        code: &str,
-        explained: &Explained<'_>,
-    ) -> String {
-        let proposed = self
-            .call(
-                "propose_block",
-                json!({
-                    "token": token,
-                    "session": "sh",
-                    "code": code,
-                    "name": explained.name,
-                    "description": explained.description,
-                    "why": explained.why,
-                }),
-            )
-            .await;
-        proposed["block_id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{proposed}"))
-            .to_string()
+        self.propose_one_off(code, &explained).await
     }
 
     async fn propose_one_off(&self, code: &str, explained: &Explained<'_>) -> String {
         let proposed = self
             .call(
-                "propose_one_off_block",
+                "propose_block",
                 json!({
                     "agent": "agent-a",
                     "session": "sh",
@@ -517,7 +450,7 @@ async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
 }
 
 #[tokio::test]
-async fn a_session_started_under_the_units_path_keeps_running_while_notebooks_open() {
+async fn a_session_started_under_the_units_path_keeps_running_while_blocks_open() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -525,10 +458,6 @@ async fn a_session_started_under_the_units_path_keeps_running_while_notebooks_op
 
     create_bash_session(&ui, &server, "sh").await;
     ui.open(&server.url("/")).await;
-    ui.submit("form[action=\"/notebooks\"]", &[("name", "nb")])
-        .await;
-    ui.wait_until("the notebook opened", "location.pathname === '/n/nb'")
-        .await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     ui.open(&server.url("/sessions")).await;
 
@@ -917,41 +846,6 @@ async fn on_a_phone_the_key_row_sits_inside_the_window_below_the_terminal() {
 }
 
 #[tokio::test]
-async fn an_agent_that_rejoins_is_listed_once_and_its_old_token_stops_working() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    open_live_notebook(&ui, &server, "nb").await;
-
-    let first = agent.join(&ui, "nb", "agent-a").await;
-    let second = agent.join(&ui, "nb", "agent-a").await;
-
-    ui.wait_until(
-        "one row for agent-a",
-        "document.querySelectorAll('#agents .admitted').length === 1",
-    )
-    .await;
-    assert!(ui.text("#agents .admitted").await.contains("agent-a"));
-    let refused = agent
-        .call("list_variables", json!({ "token": first }))
-        .await;
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("token"),
-        "{refused}"
-    );
-    let accepted = agent
-        .call("list_variables", json!({ "token": second }))
-        .await;
-    assert!(accepted["variables"].is_array(), "{accepted}");
-    assert_never_reloaded(&ui).await;
-}
-
-#[tokio::test]
 async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_stream_in() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
@@ -959,11 +853,11 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
 
     let id = agent
-        .propose(&token, "echo hello-from-$((40 + 2))", "to see the greeting")
+        .propose(name, "echo hello-from-$((40 + 2))", "to see the greeting")
         .await;
     let block = format!("#b-{id}");
     ui.wait_until(
@@ -975,23 +869,35 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     .await;
     let streaming = {
         let agent = agent.clone();
-        let token = token.clone();
+
         tokio::spawn(async move {
             for n in 0..8 {
                 agent
-                    .propose(&token, &format!("echo filler-{n}"), "to keep the page busy")
+                    .propose(
+                        &format!("filler-{n}"),
+                        &format!("echo filler-{n}"),
+                        "to keep the page busy",
+                    )
                     .await;
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         })
     };
-    ui.click(&format!("{block} button.primary")).await;
+    let _: bool = ui
+        .eval(&format!(
+            "(document.querySelector('{block} button.primary').click(), true)"
+        ))
+        .await;
     ui.wait_until(
         "the output shows without a reload",
         &format!("document.querySelector('{block} pre.out')?.innerText.includes('hello-from-42')"),
     )
     .await;
-    ui.click(&format!("{block} button.ok")).await;
+    let _: bool = ui
+        .eval(&format!(
+            "(document.querySelector('{block} button.ok').click(), true)"
+        ))
+        .await;
     ui.wait_until(
         "the block says the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText.includes('agent read')"),
@@ -1004,9 +910,7 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     )
     .await;
 
-    let read = agent
-        .call("read_block", json!({ "token": token, "block_id": id }))
-        .await;
+    let read = agent.call("read_block", json!({ "name": name })).await;
     assert!(
         read["output"]["text"]
             .as_str()
@@ -1026,10 +930,10 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let id = agent
-        .propose(&token, "echo first", "to see the first line")
+        .propose(name, "echo first", "to see the first line")
         .await;
     let block = format!("#b-{id}");
 
@@ -1039,16 +943,10 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
         .await;
     ui.type_at_end("#composer textarea[name=code]", "echo from-composer")
         .await;
-    ui.type_into("#variables input[name=name]", "region").await;
-    ui.type_into("#variables input[name=value]", "eu-1").await;
     agent
-        .propose(&token, "echo second", "to see the second line")
-        .await;
-    ui.post_from_the_page("/n/nb/var", "name=zone&value=z1")
+        .propose("second", "echo second", "to see the second line")
         .await;
     ui.post_from_the_page("/sessions", "name=other&preset=bash")
-        .await;
-    ui.wait_until("the updates reached the page", "(t => t.includes('zone') && t.includes('other'))(document.querySelector('#agents').innerText)")
         .await;
     ui.wait_until(
         "the second block arrived",
@@ -1068,12 +966,6 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
         ui.value("#composer textarea[name=code]").await,
         "echo from-composer"
     );
-    assert_eq!(ui.value("#variables input[name=name]").await, "region");
-    assert_eq!(ui.value("#variables input[name=value]").await, "eu-1");
-
-    ui.click("#variables .row:last-child button").await;
-    ui.wait_until("both variables are listed", "(t => t.includes('region') && t.includes('zone'))(document.querySelector('#variables table').innerText)")
-        .await;
     ui.click(&format!("{block} button.primary")).await;
     ui.wait_until(
         "the edited code ran",
@@ -1083,9 +975,7 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
     ui.click("#composer button.ok").await;
     ui.wait_until("the composed block ran", "[...document.querySelectorAll('#blocks .block.me pre.out')].some(o => o.innerText.includes('from-composer'))")
         .await;
-    let read = agent
-        .call("read_block", json!({ "token": token, "block_id": id }))
-        .await;
+    let read = agent.call("read_block", json!({ "name": name })).await;
     assert_eq!(read["edited_by_owner_from"], "echo first", "{read}");
     assert_eq!(read["note"], "kept note", "{read}");
     assert_never_reloaded(&ui).await;
@@ -1105,10 +995,10 @@ async fn run_on_a_stopped_session_offers_to_start_it_and_a_finished_block_runs_a
         "document.querySelector('form[action=\"/sessions/sh/start\"]')",
     )
     .await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let id = agent
-        .propose(&token, "echo again-$((40 + 2))", "to run twice")
+        .propose(name, "echo again-$((40 + 2))", "to run twice")
         .await;
     let block = format!("#b-{id}");
     ui.wait_until(
@@ -1151,9 +1041,7 @@ async fn run_on_a_stopped_session_offers_to_start_it_and_a_finished_block_runs_a
         &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval') && document.querySelector('{block} pre.out')?.innerText.includes('again-42')"),
     )
     .await;
-    let read = agent
-        .call("read_block", json!({ "token": token, "block_id": id }))
-        .await;
+    let read = agent.call("read_block", json!({ "name": name })).await;
     assert!(!read.to_string().contains("again-42"), "{read}");
     assert_never_reloaded(&ui).await;
 }
@@ -1168,10 +1056,10 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let id = agent
-        .propose(&token, "echo one-click-$((40 + 2))", "to read it at once")
+        .propose(name, "echo one-click-$((40 + 2))", "to read it at once")
         .await;
     let block = format!("#b-{id}");
 
@@ -1182,9 +1070,7 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
     )
     .await;
 
-    let read = agent
-        .call("read_block", json!({ "token": token, "block_id": id }))
-        .await;
+    let read = agent.call("read_block", json!({ "name": name })).await;
     assert!(
         read["output"]["text"]
             .as_str()
@@ -1209,9 +1095,9 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
         "document.querySelector('form[action=\"/sessions/sh/start\"]')",
     )
     .await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let id = agent.propose(&token, "echo agents", "to compare").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
+    let id = agent.propose(name, "echo agents", "to compare").await;
     let block = format!("#b-{id}");
     ui.click("#composer textarea").await;
     ui.type_into("#composer textarea", "echo mine").await;
@@ -1258,11 +1144,13 @@ async fn a_running_block_takes_hidden_input_from_the_page_and_can_be_interrupted
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let asks = r#"perl -MPOSIX -e '$t = POSIX::Termios->new; $t->getattr(0); $t->setlflag($t->getlflag & ~ECHO); $t->setattr(0, TCSAFLUSH); print "password: "; $p = <STDIN>; chomp $p; print "\ngot ", length($p), " characters\n"'"#;
-    let first = agent.propose(&token, asks, "needs a password").await;
-    let second = agent.propose(&token, asks, "needs a password again").await;
+    let first = agent.propose(name, asks, "needs a password").await;
+    let second = agent
+        .propose("second", asks, "needs a password again")
+        .await;
     let (first, second) = (format!("#b-{first}"), format!("#b-{second}"));
     ui.wait_until(
         "the blocks arrived",
@@ -1309,10 +1197,10 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let id = agent
-        .propose(&token, "printf '%0300d\\n' 0", "prints one long line")
+        .propose(name, "printf '%0300d\\n' 0", "prints one long line")
         .await;
     let block = format!("#b-{id}");
 
@@ -1340,14 +1228,6 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
     }
 }
 
-fn shown(selector: &str) -> String {
-    format!("document.querySelector({selector:?})?.checkVisibility() === true")
-}
-
-fn hidden(selector: &str) -> String {
-    format!("document.querySelector({selector:?})?.checkVisibility() === false")
-}
-
 fn opened(selector: &str) -> String {
     format!("document.querySelector({selector:?})?.open === true")
 }
@@ -1356,11 +1236,11 @@ fn closed(selector: &str) -> String {
     format!("document.querySelector({selector:?})?.open === false")
 }
 
-async fn reload_live_notebook(ui: &Ui) {
+async fn reload_live_blocks(ui: &Ui) {
     ui.page.reload().await.unwrap();
     ui.page.wait_for_navigation().await.unwrap();
     ui.wait_until(
-        "the reloaded notebook listens for changes",
+        "the reloaded blocks listens for changes",
         "document.documentElement.dataset.live === 'open'",
     )
     .await;
@@ -1374,11 +1254,11 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
+    open_live_one_off_page(&ui, &server).await;
+    let name = "test";
     let id = agent
         .propose(
-            &token,
+            name,
             "echo tick-1; sleep 2; echo tick-2; sleep 2; echo tick-3",
             "prints slowly",
         )
@@ -1408,346 +1288,15 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
     ui.wait_until("the output is still folded", &closed(&output))
         .await;
 
-    reload_live_notebook(&ui).await;
+    reload_live_blocks(&ui).await;
     ui.wait_until("the output is folded after a reload", &closed(&output))
         .await;
-}
-
-#[tokio::test]
-async fn a_whole_folded_block_keeps_let_agent_read_in_view_and_it_works() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let id = agent.propose(&token, "echo read-me", "to read it").await;
-    let block = format!("#b-{id}");
-
-    ui.click(&format!("{block} button.primary")).await;
-    ui.wait_until(
-        "the block waits for read approval",
-        &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"),
-    )
-    .await;
-    ui.click(&format!("{block} button.bfold")).await;
-    ui.wait_until(
-        "the block folds to its head, its description and the decision",
-        &format!(
-            "{} && {} && {} && {}",
-            hidden(&format!("{block} pre.out")),
-            hidden(&format!("{block} .why")),
-            shown(&format!("{block} .what")),
-            shown(&format!("{block} .decide button.ok"))
-        ),
-    )
-    .await;
-    ui.click(&format!("{block} .decide button.ok")).await;
-    ui.wait_until(
-        "the agent read it and the block stays folded",
-        &format!(
-            "document.querySelector('{block} .state')?.innerText.includes('agent read') \
-             && document.querySelector('{block}').classList.contains('shut')"
-        ),
-    )
-    .await;
-    let read = agent
-        .call("read_block", json!({ "token": token, "block_id": id }))
-        .await;
-    assert!(
-        read["output"]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("read-me"),
-        "{read}"
-    );
-    assert_never_reloaded(&ui).await;
-}
-
-#[tokio::test]
-async fn fold_all_leaves_a_proposed_block_open_and_unfold_all_opens_a_long_output() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let long = format!(
-        "#b-{}",
-        agent
-            .propose(&token, "seq 1 15", "prints fifteen lines")
-            .await
-    );
-    ui.click(&format!("{long} button.primary")).await;
-    let long_output = format!("{long} details[data-fold=output]");
-    ui.wait_until(
-        "the long output ended folded",
-        &format!(
-            "{} && document.querySelector('{long} .state')?.innerText.includes('waiting for read approval')",
-            closed(&long_output)
-        ),
-    )
-    .await;
-    let proposed = format!(
-        "#b-{}",
-        agent.propose(&token, "echo later", "runs later").await
-    );
-    ui.wait_until(
-        "the proposed block arrived",
-        &shown(&format!("{proposed} textarea")),
-    )
-    .await;
-
-    ui.click(".foldall [data-all=shut]").await;
-    ui.wait_until(
-        "the ran block folds and the proposed one stays open",
-        &format!(
-            "document.querySelector('{long}').classList.contains('shut') \
-             && !document.querySelector('{proposed}').classList.contains('shut') && {}",
-            shown(&format!("{proposed} textarea"))
-        ),
-    )
-    .await;
-
-    ui.click(".foldall [data-all=open]").await;
-    ui.wait_until(
-        "the ran block and its long output open",
-        &format!(
-            "!document.querySelector('{long}').classList.contains('shut') && {} && {}",
-            opened(&long_output),
-            shown(&format!("{long} pre.out"))
-        ),
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn fold_all_folds_a_block_from_the_notebook_file_and_it_stays_folded_after_a_reload() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    std::fs::write(
-        server.dir.path().join("notebooks").join("nb.md"),
-        "# nb\n\nDescription: Greets from the file.\n```sh session=sh author=human id=fromfile\necho from-file\n```\n",
-    )
-    .unwrap();
-    open_live_notebook(&ui, &server, "nb").await;
-    let saved = "#b-fromfile";
-    ui.wait_until(
-        "the saved block shows",
-        &shown(&format!("{saved} textarea")),
-    )
-    .await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let proposed = format!(
-        "#b-{}",
-        agent.propose(&token, "echo later", "runs later").await
-    );
-    ui.wait_until(
-        "the proposed block arrived",
-        &shown(&format!("{proposed} textarea")),
-    )
-    .await;
-
-    ui.click(".foldall [data-all=shut]").await;
-    let saved_folded = format!(
-        "document.querySelector('{saved}').classList.contains('shut') && {} && {} && {}",
-        shown(&format!("{saved} .what")),
-        hidden(&format!("{saved} textarea")),
-        hidden(&format!("{saved} .actions"))
-    );
-    ui.wait_until(
-        "the saved block folds to its head and description and the proposed one stays open",
-        &format!(
-            "{saved_folded} && !document.querySelector('{proposed}').classList.contains('shut') && {}",
-            shown(&format!("{proposed} textarea"))
-        ),
-    )
-    .await;
-
-    reload_live_notebook(&ui).await;
-    ui.wait_until("the saved block is folded after a reload", &saved_folded)
-        .await;
-
-    ui.click(".foldall [data-all=open]").await;
-    ui.wait_until(
-        "the saved block opens",
-        &format!(
-            "!document.querySelector('{saved}').classList.contains('shut') && {}",
-            shown(&format!("{saved} textarea"))
-        ),
-    )
-    .await;
-}
-
-#[tokio::test]
-#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
-async fn screenshots_of_folded_blocks() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let shut = format!(
-        "#b-{}",
-        agent
-            .propose_explained(
-                &token,
-                "echo disk-$((40 + 2))-percent-full",
-                &Explained {
-                    name: "disk-usage",
-                    description: "Prints how full the disk is.",
-                    why: "to see how full the disk is",
-                },
-            )
-            .await
-    );
-    let long = format!(
-        "#b-{}",
-        agent
-            .propose_explained(
-                &token,
-                "for n in $(seq 1 14); do echo \"payouts worker-$n stuck\"; done",
-                &Explained {
-                    name: "stuck-jobs",
-                    description: "Lists the stuck jobs, one per line.",
-                    why: "the payout queue stopped draining",
-                },
-            )
-            .await
-    );
-    let proposed = format!(
-        "#b-{}",
-        agent
-            .propose_explained(
-                &token,
-                "echo resumed",
-                &Explained {
-                    name: "resume-queue",
-                    description: "Resumes the payouts queue.",
-                    why: "the queue is paused",
-                },
-            )
-            .await
-    );
-    for block in [&shut, &long] {
-        ui.click(&format!("{block} button.primary")).await;
-        ui.wait_until(
-            "the block waits for read approval",
-            &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"),
-        )
-        .await;
-    }
-    ui.click(&format!("{shut} button.bfold")).await;
-    ui.wait_until(
-        "the first block folds whole, the long output starts folded",
-        &format!(
-            "document.querySelector('{shut}').classList.contains('shut') && {} && {}",
-            closed(&format!("{long} details[data-fold=output]")),
-            shown(&format!("{proposed} textarea"))
-        ),
-    )
-    .await;
-    ui.screenshot(&server, "notebook-folded").await;
-}
-
-#[tokio::test]
-#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
-async fn screenshots_of_a_block_waiting_at_a_full_screen_prompt() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let id = agent
-        .propose_explained(
-            &token,
-            r#"echo initializing; printf '\033[?1049h\033[5;10H┌───────────────────────────────┐\033[6;10H│ Please enter the passphrase   │\033[7;10H│ Passphrase: ________________  │\033[8;10H│      <OK>         <Cancel>    │\033[9;10H└───────────────────────────────┘'; read -rs answer; printf '\033[?1049l'"#,
-            &Explained {
-                name: "decrypt-state",
-                description: "Asks for the passphrase in a full-screen dialog, then decrypts.",
-                why: "decrypts the state",
-            },
-        )
-        .await;
-    let block = format!("#b-{id}");
-
-    ui.click(&format!("{block} button.primary")).await;
-    ui.wait_until(
-        "the block shows the prompt's screen",
-        &format!("document.querySelector('{block} pre.out')?.innerText.includes('Passphrase: ')"),
-    )
-    .await;
-    ui.screenshot(&server, "notebook-full-screen-prompt").await;
-}
-
-#[tokio::test]
-#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
-async fn screenshots_of_an_agent_block_run_and_let_read() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_notebook(&ui, &server, "nb").await;
-    let token = agent.join(&ui, "nb", "agent-a").await;
-    let id = agent
-        .propose_explained(
-            &token,
-            "echo checking-the-disk; sleep 3; echo disk-$((40 + 2))-percent-full",
-            &Explained {
-                name: "disk-usage",
-                description: "Prints how full the disk is.",
-                why: "to see how full the disk is",
-            },
-        )
-        .await;
-    let block = format!("#b-{id}");
-
-    ui.wait_until(
-        "the proposed block shows its buttons",
-        &format!("document.querySelector('{block} {RUN_AND_LET_READ}')"),
-    )
-    .await;
-    ui.screenshot(&server, "notebook-agent-block-proposed")
-        .await;
-
-    ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
-    ui.wait_until(
-        "the running block shows its output so far and says the agent reads when done",
-        &format!("document.querySelector('{block} .state')?.innerText === 'running · agent reads when done' \
-                  && document.querySelector('{block} pre.out')?.innerText.includes('checking-the-disk')"),
-    )
-    .await;
-    ui.screenshot(&server, "notebook-agent-reads-when-done")
-        .await;
-
-    ui.wait_until(
-        "the block says the agent read it",
-        &format!("document.querySelector('{block} .state')?.innerText === 'ran · agent read'"),
-    )
-    .await;
-    ui.screenshot(&server, "notebook-agent-read").await;
 }
 
 async fn open_live_one_off_page(ui: &Ui, server: &Server) {
     ui.open(&server.url("/one-off")).await;
     ui.wait_until(
-        "the one-off page listens for changes",
+        "the Blocks page listens for changes",
         "document.documentElement.dataset.live === 'open'",
     )
     .await;
@@ -1794,7 +1343,7 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent)
     .await;
     agent
         .call(
-            "rerun_one_off_block",
+            "rerun_block",
             json!({ "agent": "agent-a", "name": "disk-usage", "why": "to see if it filled up" }),
         )
         .await;
@@ -1835,7 +1384,7 @@ async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_put
     )
     .await;
     let read = agent
-        .call("read_one_off_block", json!({ "name": "disk-usage" }))
+        .call("read_block", json!({ "name": "disk-usage" }))
         .await;
     assert_eq!(
         read["output"]["text"].as_str().unwrap_or_default().trim(),

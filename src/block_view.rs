@@ -5,55 +5,8 @@ use crate::model::*;
 pub enum Part {
     Block(String),
     Sessions,
-    Variables,
-    Agents,
-    Proposals,
     Composer,
     Kept,
-}
-
-pub async fn layout(core: &Core, notebook: &str) -> String {
-    let version = core.changes_so_far();
-    let blocks: String = core
-        .blocks(notebook)
-        .iter()
-        .map(|block| block_view(version, core, block))
-        .collect();
-    let file_error = core
-        .notebook_file_error(notebook)
-        .map(|error| format!("<p class=\"why stopped\">{}</p>", esc(&error)))
-        .unwrap_or_default();
-    format!(
-        "<div class=\"layout\" hx-ext=\"sse\" sse-connect=\"/n/{n}/events?since={version}\"><aside>{sessions}{variables}{agents}</aside>\
-<main><p class=\"note\">Blue edge: an agent wrote it. Green edge: you wrote it. Nothing reaches a session before Run, \
-and no output reaches an agent before \"Let agent read\", unless the session's policy says auto.</p>\
-<div hidden data-stale sse-swap=\"stale\" hx-swap=\"none\"></div>{file_error}{proposals}\
-<div class=\"foldall\"><button type=\"button\" data-all=\"shut\">▸ Fold all</button><button type=\"button\" data-all=\"open\">▾ Unfold all</button></div>\
-<div id=\"blocks\" data-append sse-swap=\"block-added\" hx-target=\"this\" hx-swap=\"beforeend\">{blocks}</div>{composer}</main></div>",
-        n = esc(notebook),
-        sessions = render(core, notebook, Part::Sessions).await,
-        variables = render(core, notebook, Part::Variables).await,
-        agents = render(core, notebook, Part::Agents).await,
-        proposals = render(core, notebook, Part::Proposals).await,
-        composer = render(core, notebook, Part::Composer).await,
-    )
-}
-
-pub fn subtitle(core: &Core, notebook: &str) -> String {
-    format!("ai-dev · file: {}", core.notebook_file(notebook).display())
-}
-
-pub async fn render(core: &Core, notebook: &str, part: Part) -> String {
-    let version = core.changes_so_far();
-    match part {
-        Part::Block(id) => block_or_gone(version, core, &id),
-        Part::Sessions => sessions_panel(version, core, notebook, &core.sessions().await),
-        Part::Variables => variables_panel(version, core, notebook),
-        Part::Agents => agents_panel(version, core, notebook, &core.session_defs()),
-        Part::Proposals => proposals_view(version, core, notebook),
-        Part::Composer => composer(version, core, notebook, &core.session_defs()),
-        Part::Kept => String::new(),
-    }
 }
 
 pub fn live(id: &str, event: &str, version: u64) -> String {
@@ -63,61 +16,6 @@ pub fn live(id: &str, event: &str, version: u64) -> String {
 }
 
 // sessions
-
-fn sessions_panel(
-    version: u64,
-    core: &Core,
-    notebook: &str,
-    sessions: &[(SessionDef, bool)],
-) -> String {
-    let used = core
-        .notebook(notebook)
-        .map(|n| n.sessions)
-        .unwrap_or_default();
-    let rows: String = sessions
-        .iter()
-        .filter(|(def, _)| used.contains(&def.name))
-        .map(|(def, running)| session_row(core, notebook, def, *running))
-        .collect();
-    let rows = if rows.is_empty() {
-        "<p class=\"policy\">None yet. A block's session joins this list when the block is added.</p>".to_string()
-    } else {
-        rows
-    };
-    let saved: String = sessions
-        .iter()
-        .filter(|(def, _)| !used.contains(&def.name))
-        .map(|(def, _)| format!("<option>{}</option>", esc(&def.name)))
-        .collect();
-    let use_saved = if saved.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<select name=\"session\">{saved}</select><button hx-post=\"/n/{}/sessions\" hx-include=\"closest .row\" \
-data-working=\"Adding…\">+ use a saved session</button>",
-            esc(notebook)
-        )
-    };
-    format!(
-        "<div class=\"panel\" {live}><h2>Sessions this notebook uses</h2>{rows}\
-<div class=\"row\">{use_saved}<a href=\"/sessions\">+ new definition</a></div></div>",
-        live = live("sessions", "sessions", version),
-    )
-}
-
-fn session_row(core: &Core, notebook: &str, def: &SessionDef, running: bool) -> String {
-    let (toggle, working) = toggle_label(running);
-    format!(
-        "<div class=\"session\"><div>{heading}<div class=\"policy\">{policy}{stopped}</div>{attach}</div>\
-<button hx-post=\"/n/{nb}/sessions/{n}/{toggle}\" data-working=\"{working}\">{toggle}</button></div>",
-        heading = session_heading(def, running),
-        attach = attach_line(core, def, running),
-        n = esc(&def.name),
-        nb = esc(notebook),
-        policy = policy_text(def),
-        stopped = if running { "" } else { " · not running" },
-    )
-}
 
 pub fn session_heading(def: &SessionDef, running: bool) -> String {
     format!(
@@ -169,168 +67,6 @@ pub fn policy_text(def: &SessionDef) -> String {
 }
 
 // variables
-
-fn variables_panel(version: u64, core: &Core, notebook: &str) -> String {
-    let profile = core.notebook(notebook).and_then(|n| n.profile);
-    let variables = core.variables();
-    let profiles: String = std::iter::once(String::new())
-        .chain(variables.profiles.keys().cloned())
-        .map(|name| {
-            let selected = if profile.as_deref().unwrap_or_default() == name {
-                " selected"
-            } else {
-                ""
-            };
-            let label = if name.is_empty() {
-                "none".to_string()
-            } else {
-                esc(&name)
-            };
-            format!(
-                "<option value=\"{}\"{selected}>{label}</option>",
-                esc(&name)
-            )
-        })
-        .collect();
-    let overrides = variables
-        .notebooks
-        .get(notebook)
-        .cloned()
-        .unwrap_or_default();
-    let rows: String = core
-        .notebook_variables(notebook)
-        .iter()
-        .map(|(name, variable)| {
-            let value = if variable.secret {
-                "<td class=\"secret\">secret: agent sees the name only</td>".to_string()
-            } else {
-                format!("<td>{}</td>", esc(&variable.value))
-            };
-            let source = if overrides.contains_key(name) {
-                format!(
-                    "<input type=\"hidden\" name=\"name\" value=\"{n}\"><button class=\"no\" hx-post=\"/n/{nb}/var/delete\" \
-hx-include=\"closest tr\" data-working=\"…\">remove</button>",
-                    n = esc(name),
-                    nb = esc(notebook)
-                )
-            } else {
-                "<span class=\"policy\">profile</span>".to_string()
-            };
-            format!("<tr><td>{}</td>{value}<td>{source}</td></tr>", esc(name))
-        })
-        .collect();
-    format!(
-        "<div class=\"panel\" {live}><h2>Variables</h2>\
-<div class=\"row\"><span class=\"policy\">profile</span><select name=\"profile\">{profiles}</select>\
-<button hx-post=\"/n/{nb}/profile\" hx-include=\"closest .row\" data-working=\"Saving…\">Set</button></div>\
-<table class=\"vars\">{rows}</table>\
-<div class=\"row\"><input name=\"name\" placeholder=\"name\"><input name=\"value\" placeholder=\"value\">\
-<label class=\"policy\"><input type=\"checkbox\" name=\"secret\" value=\"1\"> secret</label>\
-<button hx-post=\"/n/{nb}/var\" hx-include=\"closest .row\" data-working=\"Saving…\">+ variable</button></div></div>",
-        live = live("variables", "variables", version),
-        nb = esc(notebook),
-    )
-}
-
-// agents
-
-fn agents_panel(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) -> String {
-    let joins: String = core
-        .pending_joins(notebook)
-        .iter()
-        .map(|join| {
-            format!(
-                "<div class=\"agent-row\" id=\"join-{id}\"><span><b>{agent}</b> asks to join</span><span>\
-<button class=\"ok\" hx-post=\"/joins/{id}/approve\" data-working=\"Admitting…\">Admit</button> \
-<button class=\"no\" hx-post=\"/joins/{id}/deny\" data-working=\"Denying…\">Deny</button></span></div>",
-                id = join.id,
-                agent = esc(&join.agent)
-            )
-        })
-        .collect();
-    let tokens = core
-        .notebook(notebook)
-        .map(|n| n.tokens)
-        .unwrap_or_default();
-    let admitted: String = tokens
-        .iter()
-        .map(|token| {
-            format!(
-                "<div class=\"agent-row admitted\"><span><b>{agent}</b> joined</span>\
-<button class=\"no\" hx-post=\"/n/{nb}/tokens/{id}/revoke\" data-working=\"Revoking…\">revoke</button></div>",
-                agent = esc(&token.agent),
-                nb = esc(notebook),
-                id = token.id
-            )
-        })
-        .collect();
-    let nobody = if joins.is_empty() && tokens.is_empty() {
-        format!(
-            "<div>no agent yet; one calls join_notebook(\"{}\", its name)</div>",
-            esc(notebook)
-        )
-    } else {
-        String::new()
-    };
-    let session_names: Vec<String> = sessions.iter().map(|def| esc(&def.name)).collect();
-    let variable_names: Vec<String> = core
-        .notebook_variables(notebook)
-        .iter()
-        .map(|(name, variable)| format!("{}{}", esc(name), if variable.secret { "*" } else { "" }))
-        .collect();
-    format!(
-        "<div class=\"panel\" {live}><h2>What the agent sees (MCP)</h2><div class=\"mcp\">{joins}{admitted}{nobody}\
-<div>list_sessions() → {sessions}</div><div>list_variables() → {variables}</div></div></div>",
-        live = live("agents", "agents", version),
-        sessions = session_names.join(", "),
-        variables = variable_names.join(", "),
-    )
-}
-
-// proposed sessions
-
-fn proposals_view(version: u64, core: &Core, notebook: &str) -> String {
-    let blocks: String = core
-        .notebook_proposals(notebook)
-        .iter()
-        .map(proposal_block)
-        .collect();
-    format!(
-        "<div {}>{blocks}</div>",
-        live("proposals", "proposals", version)
-    )
-}
-
-fn proposal_block(proposal: &SessionProposal) -> String {
-    let def = &proposal.def;
-    let start = labelled("start", &def.start_command);
-    let setup = labelled("setup", &def.setup_commands.join("\n"));
-    format!(
-        "<div class=\"block agent\" id=\"p-{id}\"><div class=\"bhead\"><span class=\"who\">{by}</span> → <b>new session</b>\
-<span class=\"state s-proposed\">proposed session</span></div><div class=\"why\">Why: {why}</div>\
-<div class=\"label\">name · preset</div><pre>{name} · {preset}</pre>{start}{setup}\
-<div class=\"label\">policy</div><pre>{policy}</pre>\
-<div class=\"actions\"><button class=\"primary\" hx-post=\"/proposals/{id}/start\" data-working=\"Starting…\">Start session</button>\
-<button class=\"no\" hx-post=\"/proposals/{id}/reject\" data-working=\"Rejecting…\">Reject</button></div></div>",
-        id = proposal.id,
-        by = esc(&proposal.by),
-        why = esc(&proposal.why),
-        name = esc(&def.name),
-        preset = preset_name(def),
-        policy = policy_text(def),
-    )
-}
-
-fn labelled(label: &str, code: &str) -> String {
-    if code.trim().is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<div class=\"label\">{label}</div><pre>{}</pre>",
-            code_html(code)
-        )
-    }
-}
 
 // blocks
 
@@ -432,7 +168,7 @@ fn state_badge(block: &Block) -> (&'static str, String) {
             ("s-proposed", "asks to run again".to_string())
         }
         BlockState::Pending => ("s-proposed", "proposed".to_string()),
-        BlockState::Saved => ("s-draft", "from the notebook file".to_string()),
+        BlockState::Saved => ("s-draft", "saved".to_string()),
         BlockState::Rejected => ("s-draft", "rejected".to_string()),
         BlockState::Queued | BlockState::Running if block.release_when_done => (
             "s-proposed",
@@ -523,8 +259,7 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
 <button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from {page}? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>",
             id = block.id,
             page = match block.home {
-                Home::Notebook(_) => "the notebook",
-                Home::OneOff => "the one-off page",
+                Home::OneOff => "Blocks",
                 Home::Button => "Buttons",
             },
         )
@@ -663,7 +398,7 @@ fn output_view(block: &Block) -> String {
 
 fn how_the_agent_reads(block: &Block) -> String {
     match (&block.home, &block.name) {
-        (Home::OneOff, Some(name)) => format!("read_one_off_block(\"{name}\")"),
+        (Home::OneOff, Some(name)) => format!("read_block(\"{name}\")"),
         _ => "read_block".to_string(),
     }
 }
@@ -686,19 +421,6 @@ fn what_the_agent_reads(block: &Block) -> String {
 }
 
 // composer
-
-fn composer(version: u64, core: &Core, notebook: &str, sessions: &[SessionDef]) -> String {
-    let chosen = session_i_last_ran_in(&core.blocks(notebook)).or_else(|| {
-        core.notebook(notebook)
-            .and_then(|n| n.sessions.first().cloned())
-    });
-    composer_card(
-        version,
-        sessions,
-        chosen,
-        &format!("/n/{}/block", esc(notebook)),
-    )
-}
 
 pub fn composer_card(
     version: u64,
@@ -768,7 +490,7 @@ mod tests {
     }
 
     fn my_block(state: BlockState, code: &str, output: Option<&str>) -> Block {
-        let mut block = Block::new(Home::Notebook("nb".to_string()), "sh", code, HUMAN);
+        let mut block = Block::new(Home::OneOff, "sh", code, HUMAN);
         block.state = state;
         block.output = output.map(str::to_string);
         block
@@ -871,15 +593,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), "http://localhost:7471", "aidev-test-view").unwrap();
         block_view(1, &core, &my_block(state, "echo hi", None))
-    }
-
-    #[test]
-    fn a_block_from_the_notebook_file_has_a_fold_button() {
-        let html = rendered(BlockState::Saved);
-        assert!(
-            html.contains("<button type=\"button\" class=\"bfold\""),
-            "{html}"
-        );
     }
 
     #[test]

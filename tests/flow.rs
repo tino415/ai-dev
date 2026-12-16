@@ -63,12 +63,11 @@ async fn wait_for(core: &Core, id: &str, wanted: BlockState) -> Block {
 #[tokio::test]
 async fn bash_block_returns_its_full_output_without_the_marker() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo hello\nseq 1 300", HUMAN)
+        .add_my_block("sh", "echo hello\nseq 1 300", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -82,13 +81,9 @@ async fn bash_block_returns_its_full_output_without_the_marker() {
 #[tokio::test]
 async fn a_line_ending_in_a_semicolon_reaches_the_session_as_written() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo semi \\;", HUMAN)
-        .unwrap();
+    let block = h.core.add_my_block("sh", "echo semi \\;", "", "").unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -98,12 +93,11 @@ async fn a_line_ending_in_a_semicolon_reaches_the_session_as_written() {
 #[tokio::test]
 async fn agent_block_waits_for_the_run_click_and_output_for_the_release() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo proposed", "agent-a")
+        .propose_block("sh", "echo proposed", "agent-a", &explained("why"))
         .unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     let waiting = h.core.block(&block.id).unwrap();
@@ -126,7 +120,6 @@ async fn agent_block_waits_for_the_run_click_and_output_for_the_release() {
 #[tokio::test]
 async fn auto_policies_run_and_release_without_a_click_for_agents() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
     def.run_policy = Policy::Auto;
@@ -135,7 +128,7 @@ async fn auto_policies_run_and_release_without_a_click_for_agents() {
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo automatic", "agent-a")
+        .propose_block("sh", "echo automatic", "agent-a", &explained("why"))
         .unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -146,7 +139,6 @@ async fn auto_policies_run_and_release_without_a_click_for_agents() {
 #[tokio::test]
 async fn a_failed_agent_block_is_released_under_an_auto_read_policy() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
     def.run_policy = Policy::Auto;
@@ -155,7 +147,7 @@ async fn a_failed_agent_block_is_released_under_an_auto_read_policy() {
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo {{undefined}}", "agent-a")
+        .propose_block("sh", "echo {{undefined}}", "agent-a", &explained("why"))
         .unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Failed).await;
 
@@ -163,31 +155,13 @@ async fn a_failed_agent_block_is_released_under_an_auto_read_policy() {
 }
 
 #[tokio::test]
-async fn an_agent_cannot_join_as_human_or_replace_an_existing_session() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    h.core
-        .save_session(SessionDef::from_preset("prod", Preset::Bash, "", &[]))
-        .unwrap();
-
-    assert!(h.core.request_join("nb", HUMAN).is_err());
-    let clash = SessionDef::from_preset("prod", Preset::Bash, "", &[]);
-    assert!(
-        h.core
-            .propose_session("nb", "agent-a", clash, "to compare")
-            .is_err()
-    );
-}
-
-#[tokio::test]
 async fn edited_code_runs_and_keeps_the_proposal_and_note() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo original", "agent-a")
+        .propose_block("sh", "echo original", "agent-a", &explained("why"))
         .unwrap();
     h.core
         .approve_run(
@@ -206,7 +180,6 @@ async fn edited_code_runs_and_keeps_the_proposal_and_note() {
 #[tokio::test]
 async fn secret_values_are_filled_at_run_time_and_masked_everywhere() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     h.core.create_profile("prod").unwrap();
     h.core
         .set_variable(
@@ -216,14 +189,12 @@ async fn secret_values_are_filled_at_run_time_and_masked_everywhere() {
             true,
         )
         .unwrap();
-    h.core
-        .set_notebook_profile("nb", Some("prod".into()))
-        .unwrap();
     bash_session(&h.core, "sh").await;
+    set_profile(&h.core, "prod");
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo {{pw}}", "agent-a")
+        .propose_block("sh", "echo {{pw}}", "agent-a", &explained("why"))
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -231,20 +202,19 @@ async fn secret_values_are_filled_at_run_time_and_masked_everywhere() {
     let output = done.output.unwrap();
     assert!(output.contains("***"));
     assert!(!output.contains("s3cr3t-value"));
-    let notebook_file = std::fs::read_to_string(h.dir.path().join("notebooks/nb.md")).unwrap();
-    assert!(!notebook_file.contains("s3cr3t-value"));
-    assert!(notebook_file.contains("{{pw}}"));
+    let saved = std::fs::read_to_string(h.dir.path().join("one-off.json")).unwrap();
+    assert!(!saved.contains("s3cr3t-value"));
+    assert!(saved.contains("{{pw}}"));
 }
 
 #[tokio::test]
 async fn unknown_variable_fails_the_block_without_typing_anything() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo {{missing}}", HUMAN)
+        .add_my_block("sh", "echo {{missing}}", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let failed = wait_for(&h.core, &block.id, BlockState::Failed).await;
@@ -253,43 +223,17 @@ async fn unknown_variable_fails_the_block_without_typing_anything() {
 }
 
 #[tokio::test]
-async fn notebook_file_holds_blocks_and_no_output_and_survives_a_restart() {
+async fn two_blocks_share_one_session_and_keep_their_outputs_apart() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo visible-only-in-memory", HUMAN)
-        .unwrap();
-    h.core.approve_run(&block.id, None, None).unwrap();
-    wait_for(&h.core, &block.id, BlockState::Finished).await;
-
-    let file = std::fs::read_to_string(h.dir.path().join("notebooks/nb.md")).unwrap();
-    assert!(file.contains("echo visible-only-in-memory"));
-    assert!(!file.contains("AIDEV_"));
-    assert_eq!(file.matches("visible-only-in-memory").count(), 1);
-
-    let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
-    let blocks = reopened.blocks("nb");
-    assert_eq!(blocks.len(), 1);
-    assert_eq!(blocks[0].state, BlockState::Saved);
-    assert!(blocks[0].output.is_none());
-}
-
-#[tokio::test]
-async fn two_notebooks_share_one_session_and_keep_their_outputs_apart() {
-    let h = harness();
-    h.core.create_notebook("one").unwrap();
-    h.core.create_notebook("two").unwrap();
     bash_session(&h.core, "sh").await;
 
     let first = h
         .core
-        .add_block("one", "sh", "sleep 1; echo first-output", HUMAN)
+        .add_my_block("sh", "sleep 1; echo first-output", "", "")
         .unwrap();
     let second = h
         .core
-        .add_block("two", "sh", "echo second-output", HUMAN)
+        .add_my_block("sh", "echo second-output", "", "")
         .unwrap();
     h.core.approve_run(&first.id, None, None).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -321,29 +265,6 @@ async fn a_session_idle_past_its_timeout_is_stopped() {
 }
 
 #[tokio::test]
-async fn revoked_notebook_tokens_are_refused() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    let ai_dev::core::JoinOutcome::Pending { .. } = h.core.request_join("nb", "agent-a").unwrap()
-    else {
-        panic!("expected a pending join");
-    };
-    let join_id = h.core.pending_joins("nb")[0].id.clone();
-    assert!(h.core.pending_joins("nb").len() == 1);
-    h.core.approve_join(&join_id).unwrap();
-    let ai_dev::core::JoinOutcome::Token(token) = h.core.request_join("nb", "agent-a").unwrap()
-    else {
-        panic!("expected a token after approval");
-    };
-
-    assert_eq!(h.core.admit(&token).unwrap().agent, "agent-a");
-    let token_id = h.core.notebook("nb").unwrap().tokens[0].id.clone();
-    h.core.revoke_token("nb", &token_id).unwrap();
-
-    assert!(h.core.admit(&token).is_none());
-}
-
-#[tokio::test]
 async fn stopping_a_session_leaves_one_whose_name_extends_it() {
     let h = harness();
     bash_session(&h.core, "db").await;
@@ -358,12 +279,11 @@ async fn stopping_a_session_leaves_one_whose_name_extends_it() {
 #[tokio::test]
 async fn unedited_multiline_code_from_a_browser_form_is_not_an_edit() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "echo a\necho b", "agent-a")
+        .propose_block("sh", "echo a\necho b", "agent-a", &explained("why"))
         .unwrap();
     h.core
         .approve_run(&block.id, Some("echo a\r\necho b".into()), None)
@@ -376,14 +296,11 @@ async fn unedited_multiline_code_from_a_browser_form_is_not_an_edit() {
 #[tokio::test]
 async fn a_session_still_alive_after_a_restart_is_adopted_not_restarted() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
 
     reopened.start_session("sh").await.unwrap();
-    let block = reopened
-        .add_block("nb", "sh", "echo adopted", HUMAN)
-        .unwrap();
+    let block = reopened.add_my_block("sh", "echo adopted", "", "").unwrap();
     reopened.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&reopened, &block.id, BlockState::Finished).await;
 
@@ -420,7 +337,6 @@ async fn failed_setup_command_stops_the_session() {
 #[tokio::test]
 async fn a_bash_session_starts_in_a_login_shell() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     h.core
         .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
@@ -428,7 +344,7 @@ async fn a_bash_session_starts_in_a_login_shell() {
 
     let block = h
         .core
-        .add_block("nb", "sh", "shopt login_shell", HUMAN)
+        .add_my_block("sh", "shopt login_shell", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -443,17 +359,15 @@ async fn a_bash_session_starts_in_a_login_shell() {
 #[tokio::test]
 async fn the_composer_keeps_the_session_i_last_ran_in_after_a_sessions_change() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "first").await;
     bash_session(&h.core, "second").await;
     h.core
-        .add_block("nb", "first", "echo a", "agent-a")
+        .propose_block("first", "echo a", "agent-a", &explained("why"))
         .unwrap();
-    h.core.add_block("nb", "second", "echo b", HUMAN).unwrap();
+    h.core.add_my_block("second", "echo b", "", "").unwrap();
 
     h.core.stop_session("first").await;
-    let composer =
-        ai_dev::notebook_view::render(&h.core, "nb", ai_dev::notebook_view::Part::Composer).await;
+    let composer = ai_dev::one_off_view::render(&h.core, ai_dev::block_view::Part::Composer).await;
 
     assert!(
         composer.contains("<option selected>second</option>"),
@@ -469,9 +383,11 @@ async fn stopped_bash_session(core: &Arc<Core>, name: &str) {
 #[tokio::test]
 async fn run_on_a_stopped_session_leaves_the_block_proposed() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     stopped_bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo hi", "agent-a").unwrap();
+    let block = h
+        .core
+        .propose_block("sh", "echo hi", "agent-a", &explained("why"))
+        .unwrap();
 
     h.core
         .approve_run(
@@ -505,11 +421,10 @@ async fn wait_for_stopped_line(core: &Core, id: &str) -> Block {
 #[tokio::test]
 async fn start_and_run_starts_the_session_and_finishes_the_block() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     stopped_bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "echo started-for-you", HUMAN)
+        .add_my_block("sh", "echo started-for-you", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for_stopped_line(&h.core, &block.id).await;
@@ -524,30 +439,32 @@ async fn start_and_run_starts_the_session_and_finishes_the_block() {
 #[tokio::test]
 async fn a_failed_block_run_again_finishes_with_new_output_in_the_same_block() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "echo {{later}}-second-time", HUMAN)
+        .add_my_block("sh", "echo {{later}}-second-time", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for(&h.core, &block.id, BlockState::Failed).await;
-    let scope = ai_dev::core::VariableScope::Notebook("nb".into());
+    set_profile(&h.core, "nb");
+    let scope = ai_dev::core::VariableScope::Profile("nb".into());
     h.core.set_variable(scope, "later", "now", false).unwrap();
 
     h.core.rerun_block(&block.id).unwrap();
     let again = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
     assert!(again.output.unwrap().contains("now-second-time"));
-    assert_eq!(h.core.blocks("nb").len(), 1);
+    assert_eq!(h.core.one_off_blocks_oldest_first().len(), 1);
 }
 
 #[tokio::test]
 async fn run_again_on_an_agents_block_waits_for_read_approval_again() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo one", "agent-a").unwrap();
+    let block = h
+        .core
+        .propose_block("sh", "echo one", "agent-a", &explained("why"))
+        .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for(&h.core, &block.id, BlockState::Finished).await;
     h.core
@@ -563,11 +480,10 @@ async fn run_again_on_an_agents_block_waits_for_read_approval_again() {
 #[tokio::test]
 async fn run_and_release_lets_the_agent_read_without_a_release_click() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "echo one-click", "agent-a")
+        .propose_block("sh", "echo one-click", "agent-a", &explained("why"))
         .unwrap();
 
     h.core
@@ -582,11 +498,10 @@ async fn run_and_release_lets_the_agent_read_without_a_release_click() {
 #[tokio::test]
 async fn holding_the_read_while_running_leaves_the_output_waiting_for_a_release() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "sleep 2; echo held", "agent-a")
+        .propose_block("sh", "sleep 2; echo held", "agent-a", &explained("why"))
         .unwrap();
     h.core
         .approve_run_and_release(&block.id, None, None)
@@ -603,9 +518,11 @@ async fn holding_the_read_while_running_leaves_the_output_waiting_for_a_release(
 #[tokio::test]
 async fn holding_the_read_of_a_finished_block_is_refused() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo one", "agent-a").unwrap();
+    let block = h
+        .core
+        .propose_block("sh", "echo one", "agent-a", &explained("why"))
+        .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -615,11 +532,10 @@ async fn holding_the_read_of_a_finished_block_is_refused() {
 #[tokio::test]
 async fn a_failing_block_run_and_released_is_released() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "echo {{undefined}}", "agent-a")
+        .propose_block("sh", "echo {{undefined}}", "agent-a", &explained("why"))
         .unwrap();
 
     h.core
@@ -633,9 +549,8 @@ async fn a_failing_block_run_and_released_is_released() {
 #[tokio::test]
 async fn run_and_release_on_a_block_i_wrote_is_refused() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo mine", HUMAN).unwrap();
+    let block = h.core.add_my_block("sh", "echo mine", "", "").unwrap();
 
     let refused = h.core.approve_run_and_release(&block.id, None, None);
 
@@ -646,11 +561,10 @@ async fn run_and_release_on_a_block_i_wrote_is_refused() {
 #[tokio::test]
 async fn start_and_run_keeps_the_release_of_the_first_click() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     stopped_bash_session(&h.core, "sh").await;
     let block = h
         .core
-        .add_block("nb", "sh", "echo after-start", "agent-a")
+        .propose_block("sh", "echo after-start", "agent-a", &explained("why"))
         .unwrap();
     h.core
         .approve_run_and_release(&block.id, None, None)
@@ -667,9 +581,11 @@ async fn start_and_run_keeps_the_release_of_the_first_click() {
 #[tokio::test]
 async fn cancelling_the_start_drops_the_release_of_the_first_click() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     stopped_bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo x", "agent-a").unwrap();
+    let block = h
+        .core
+        .propose_block("sh", "echo x", "agent-a", &explained("why"))
+        .unwrap();
     h.core
         .approve_run_and_release(&block.id, None, None)
         .unwrap();
@@ -683,9 +599,11 @@ async fn cancelling_the_start_drops_the_release_of_the_first_click() {
 #[tokio::test]
 async fn run_again_after_a_one_click_run_waits_for_read_approval() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "echo one", "agent-a").unwrap();
+    let block = h
+        .core
+        .propose_block("sh", "echo one", "agent-a", &explained("why"))
+        .unwrap();
     h.core
         .approve_run_and_release(&block.id, None, None)
         .unwrap();
@@ -700,14 +618,13 @@ async fn run_again_after_a_one_click_run_waits_for_read_approval() {
 #[tokio::test]
 async fn an_auto_run_proposal_on_a_stopped_session_stays_proposed() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     let mut def = SessionDef::from_preset("sh", Preset::Bash, "bash --norc", &[]);
     def.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
 
     let block = h
         .core
-        .propose_block("nb", "sh", "echo nope", "agent-a", &explained("why"))
+        .propose_block("sh", "echo nope", "agent-a", &explained("why"))
         .unwrap();
     let waiting = wait_for(&h.core, &block.id, BlockState::Pending).await;
 
@@ -716,271 +633,11 @@ async fn an_auto_run_proposal_on_a_stopped_session_stays_proposed() {
 }
 
 #[tokio::test]
-async fn a_deleted_block_that_has_run_leaves_the_page_and_the_notebook_file() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo deleteme", HUMAN)
-        .unwrap();
-    h.core.approve_run(&block.id, None, None).unwrap();
-    wait_for(&h.core, &block.id, BlockState::Finished).await;
-
-    h.core.delete_block(&block.id).unwrap();
-    h.core.delete_block(&block.id).unwrap();
-
-    let deleted = h.core.block(&block.id).unwrap();
-    assert_eq!(deleted.state, BlockState::Deleted);
-    assert!(deleted.output.is_none() && deleted.code.is_empty());
-    let file = std::fs::read_to_string(h.dir.path().join("notebooks/nb.md")).unwrap();
-    assert!(!file.contains("deleteme"));
-    let view = ai_dev::notebook_view::render(
-        &h.core,
-        "nb",
-        ai_dev::notebook_view::Part::Block(block.id.clone()),
-    )
-    .await;
-    assert!(
-        view.contains(" hidden></div>") && !view.contains("deleteme"),
-        "{view}"
-    );
-}
-
-fn notebook_file(h: &Harness) -> std::path::PathBuf {
-    h.dir.path().join("notebooks/nb.md")
-}
-
-#[tokio::test]
-async fn creating_a_notebook_over_an_existing_file_keeps_its_blocks() {
-    let h = harness();
-    let text = "# nb\n\n```sh session=sh author=human id=abc\necho from-git\n```\n";
-    std::fs::create_dir_all(h.dir.path().join("notebooks")).unwrap();
-    std::fs::write(notebook_file(&h), text).unwrap();
-
-    h.core.create_notebook("nb").unwrap();
-
-    let blocks = h.core.blocks("nb");
-    assert_eq!(blocks.len(), 1);
-    assert_eq!(
-        (blocks[0].id.as_str(), blocks[0].code.as_str()),
-        ("abc", "echo from-git")
-    );
-    assert_eq!(blocks[0].state, BlockState::Saved);
-    assert_eq!(std::fs::read_to_string(notebook_file(&h)).unwrap(), text);
-}
-
-#[tokio::test]
-async fn a_press_after_the_file_changed_loads_it_and_runs_nothing() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo before", "agent-a")
-        .unwrap();
-    let edited = format!(
-        "# nb\n\n```sh session=sh author=agent-a id={}\necho edited-on-disk\n```\n",
-        block.id
-    );
-    std::fs::write(notebook_file(&h), &edited).unwrap();
-
-    let error = h.core.approve_run(&block.id, None, None).err().unwrap();
-
-    assert_eq!(
-        error,
-        "nb.md changed on disk. It was loaded again and nothing ran."
-    );
-    assert_eq!(std::fs::read_to_string(notebook_file(&h)).unwrap(), edited);
-    let loaded = h.core.block(&block.id).unwrap();
-    assert_eq!(
-        (loaded.state, loaded.code.as_str()),
-        (BlockState::Saved, "echo edited-on-disk")
-    );
-}
-
-#[tokio::test]
-async fn a_block_whose_text_did_not_change_keeps_its_output_through_a_load() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo kept-output", HUMAN)
-        .unwrap();
-    h.core.approve_run(&block.id, None, None).unwrap();
-    let finished = wait_for(&h.core, &block.id, BlockState::Finished).await;
-    let written = std::fs::read_to_string(notebook_file(&h)).unwrap();
-    let added = "\n```sh session=sh author=human id=added\necho new\n```\n";
-    std::fs::write(notebook_file(&h), format!("{written}{added}")).unwrap();
-
-    h.core.load_notebook_file_if_changed("nb");
-
-    let blocks = h.core.blocks("nb");
-    assert_eq!(blocks.len(), 2);
-    assert_eq!(
-        (blocks[0].state, &blocks[0].output),
-        (BlockState::Finished, &finished.output)
-    );
-    assert_eq!(
-        (blocks[1].id.as_str(), blocks[1].state),
-        ("added", BlockState::Saved)
-    );
-}
-
-#[tokio::test]
-async fn a_file_with_a_repeated_id_is_refused_and_not_written() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let kept = h
-        .core
-        .add_block("nb", "sh", "echo kept", "agent-a")
-        .unwrap();
-    let repeated = "# nb\n\n```sh session=sh author=human id=abc\nls\n```\n\n```sh session=sh author=human id=abc\npwd\n```\n";
-    std::fs::write(notebook_file(&h), repeated).unwrap();
-
-    let error = h
-        .core
-        .add_block("nb", "sh", "echo more", HUMAN)
-        .err()
-        .unwrap();
-
-    assert_eq!(error, "nb.md: block id abc is used twice");
-    assert_eq!(
-        std::fs::read_to_string(notebook_file(&h)).unwrap(),
-        repeated
-    );
-    let blocks = h.core.blocks("nb");
-    assert_eq!((blocks.len(), blocks[0].id.as_str()), (1, kept.id.as_str()));
-}
-
-#[tokio::test]
-async fn an_agents_block_with_a_why_on_two_lines_keeps_its_output_through_a_load() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .propose_block(
-            "nb",
-            "sh",
-            "echo kept",
-            "agent-a",
-            &Explanation {
-                name: "kept",
-                description: "Prints kept\non two lines.",
-                why: "check the\nlogs",
-            },
-        )
-        .unwrap();
-    h.core.approve_run(&block.id, None, None).unwrap();
-    wait_for(&h.core, &block.id, BlockState::Finished).await;
-    let written = std::fs::read_to_string(notebook_file(&h)).unwrap();
-    std::fs::write(
-        notebook_file(&h),
-        format!("{written}\n```sh session=sh author=human id=added\nls\n```\n"),
-    )
-    .unwrap();
-
-    h.core.load_notebook_file_if_changed("nb");
-
-    assert_eq!(h.core.block(&block.id).unwrap().state, BlockState::Finished);
-}
-
-#[tokio::test]
-async fn a_notebook_over_a_copy_of_another_notebooks_file_is_not_loaded() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    h.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
-        .unwrap();
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo original", "agent-a")
-        .unwrap();
-    std::fs::copy(notebook_file(&h), h.dir.path().join("notebooks/copy.md")).unwrap();
-
-    h.core.create_notebook("copy").unwrap();
-
-    let expected = format!("copy.md: block id {} is used in notebook nb", block.id);
-    assert_eq!(h.core.notebook_file_error("copy"), Some(expected));
-    assert!(h.core.blocks("copy").is_empty());
-}
-
-#[tokio::test]
-async fn a_missing_file_keeps_the_blocks_and_is_not_written() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    h.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
-        .unwrap();
-    let block = h
-        .core
-        .add_block("nb", "sh", "echo kept", "agent-a")
-        .unwrap();
-    std::fs::remove_file(notebook_file(&h)).unwrap();
-
-    let error = h
-        .core
-        .add_block("nb", "sh", "echo more", HUMAN)
-        .err()
-        .unwrap();
-
-    assert_eq!(error, "nb.md is missing");
-    assert!(!notebook_file(&h).exists());
-    assert_eq!(h.core.blocks("nb").len(), 1);
-    assert_eq!(h.core.block(&block.id).unwrap().state, BlockState::Pending);
-}
-
-#[tokio::test]
-async fn a_rejected_block_and_its_note_survive_a_load() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    h.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
-        .unwrap();
-    let block = h.core.add_block("nb", "sh", "echo no", "agent-a").unwrap();
-    h.core
-        .reject_block(&block.id, Some("use the replica".into()))
-        .unwrap();
-    std::fs::write(
-        notebook_file(&h),
-        "# nb\n\n```sh session=sh author=human id=added\nls\n```\n",
-    )
-    .unwrap();
-
-    h.core.load_notebook_file_if_changed("nb");
-
-    let rejected = h.core.block(&block.id).unwrap();
-    assert_eq!(
-        (rejected.state, rejected.note.as_deref()),
-        (BlockState::Rejected, Some("use the replica"))
-    );
-}
-
-#[tokio::test]
 async fn a_block_limit_too_large_for_the_clock_means_no_limit() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session_with_block_limit(&h.core, "sh", Some(u64::MAX)).await;
 
-    let block = h.core.add_block("nb", "sh", "echo fine", HUMAN).unwrap();
+    let block = h.core.add_my_block("sh", "echo fine", "", "").unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
 
     wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -989,12 +646,11 @@ async fn a_block_limit_too_large_for_the_clock_means_no_limit() {
 #[tokio::test]
 async fn a_block_in_a_session_with_no_limit_runs_past_one_second() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session_with_block_limit(&h.core, "sh", None).await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "sleep 2; echo late", HUMAN)
+        .add_my_block("sh", "sleep 2; echo late", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -1005,10 +661,9 @@ async fn a_block_in_a_session_with_no_limit_runs_past_one_second() {
 #[tokio::test]
 async fn a_block_in_a_session_with_a_one_second_limit_fails_without_its_end_marker() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session_with_block_limit(&h.core, "sh", Some(1)).await;
 
-    let block = h.core.add_block("nb", "sh", "sleep 3", HUMAN).unwrap();
+    let block = h.core.add_my_block("sh", "sleep 3", "", "").unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     let failed = wait_for(&h.core, &block.id, BlockState::Failed).await;
 
@@ -1023,12 +678,11 @@ async fn a_block_in_a_session_with_a_one_second_limit_fails_without_its_end_mark
 #[ignore = "runs for 130 s"]
 async fn a_block_in_a_session_with_no_limit_runs_sleep_130_to_its_end() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session_with_block_limit(&h.core, "sh", None).await;
 
     let block = h
         .core
-        .add_block("nb", "sh", "sleep 130; echo slept", HUMAN)
+        .add_my_block("sh", "sleep 130; echo slept", "", "")
         .unwrap();
     h.core.approve_run(&block.id, None, None).unwrap();
     for _ in 0..1400 {
@@ -1046,9 +700,8 @@ async fn a_block_in_a_session_with_no_limit_runs_sleep_130_to_its_end() {
 #[tokio::test]
 async fn a_block_that_is_not_finished_or_failed_cannot_be_deleted() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_block("nb", "sh", "sleep 5", HUMAN).unwrap();
+    let block = h.core.add_my_block("sh", "sleep 5", "", "").unwrap();
     assert!(h.core.delete_block(&block.id).is_err());
 
     h.core.approve_run(&block.id, None, None).unwrap();
@@ -1068,7 +721,6 @@ fn saved_bash_session(core: &Arc<Core>, name: &str) {
 
 fn propose_named(core: &Arc<Core>, name: &str, description: &str) -> Result<Block, String> {
     core.propose_block(
-        "nb",
         "sh",
         "ls",
         "agent-a",
@@ -1083,7 +735,6 @@ fn propose_named(core: &Arc<Core>, name: &str, description: &str) -> Result<Bloc
 #[tokio::test]
 async fn propose_block_refuses_a_missing_bad_or_taken_name_and_a_missing_description() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     saved_bash_session(&h.core, "sh");
     propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
 
@@ -1100,17 +751,16 @@ async fn propose_block_refuses_a_missing_bad_or_taken_name_and_a_missing_descrip
         [
             "name is required: a short name for the block, a-z, 0-9, - and _",
             "block names use a-z, 0-9, - and _, at most 40 characters",
-            "name pod-restarts is taken in this notebook, pick another",
+            "name pod-restarts is taken by a kept block; pick another, or ask to rerun that one",
             "description is required: say what the code does",
         ]
     );
-    assert_eq!(h.core.blocks("nb").len(), 1);
+    assert_eq!(h.core.one_off_blocks_oldest_first().len(), 1);
 }
 
 #[tokio::test]
 async fn a_name_is_free_again_after_its_block_is_rejected_and_after_it_is_deleted() {
     let h = harness();
-    h.core.create_notebook("nb").unwrap();
     bash_session(&h.core, "sh").await;
     let rejected = propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
     h.core.reject_block(&rejected.id, None).unwrap();
@@ -1120,63 +770,12 @@ async fn a_name_is_free_again_after_its_block_is_rejected_and_after_it_is_delete
 
     h.core.delete_block(&ran.id).unwrap();
 
-    let deleted = h.core.block(&ran.id).unwrap();
-    assert_eq!((deleted.name, deleted.description), (None, None));
+    assert!(h.core.block(&ran.id).is_none());
     propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
 }
 
-#[tokio::test]
-async fn a_block_whose_name_changed_in_the_file_becomes_saved() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    bash_session(&h.core, "sh").await;
-    let block = propose_named(&h.core, "pod-restarts", "Lists the pods.").unwrap();
-    h.core.approve_run(&block.id, None, None).unwrap();
-    wait_for(&h.core, &block.id, BlockState::Finished).await;
-    let written = std::fs::read_to_string(notebook_file(&h)).unwrap();
-    std::fs::write(
-        notebook_file(&h),
-        written.replace("Name: pod-restarts", "Name: pod-list"),
-    )
-    .unwrap();
-
-    h.core.load_notebook_file_if_changed("nb");
-
-    let loaded = h.core.block(&block.id).unwrap();
-    assert_eq!(
-        (loaded.state, loaded.name.as_deref(), loaded.output),
-        (BlockState::Saved, Some("pod-list"), None)
-    );
-}
-
-#[tokio::test]
-async fn a_bad_name_pressed_after_the_file_changed_loads_the_file_first() {
-    let h = harness();
-    h.core.create_notebook("nb").unwrap();
-    saved_bash_session(&h.core, "sh");
-    std::fs::write(
-        notebook_file(&h),
-        "# nb\n\n```sh session=sh author=human id=added\nls\n```\n",
-    )
-    .unwrap();
-
-    let error = h
-        .core
-        .add_my_block("nb", "sh", "uptime", "My Block", "")
-        .err()
-        .unwrap();
-
-    assert_eq!(
-        error,
-        "nb.md changed on disk. It was loaded again and nothing ran."
-    );
-    assert_eq!(h.core.blocks("nb")[0].id, "added");
-}
-
-// one-off blocks
-
 fn propose_one_off(core: &Arc<Core>, name: &str, code: &str) -> Result<Block, String> {
-    core.propose_one_off_block(
+    core.propose_block(
         "sh",
         code,
         "agent-a",
@@ -1229,10 +828,7 @@ async fn the_101st_one_off_block_drops_the_oldest_even_when_it_is_proposed() {
 async fn a_running_one_off_block_stays_past_the_limit_and_the_oldest_other_block_drops() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let running = h
-        .core
-        .add_my_one_off_block("sh", "sleep 2", "", "")
-        .unwrap();
+    let running = h.core.add_my_block("sh", "sleep 2", "", "").unwrap();
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
     let oldest_proposed = propose_one_off(&h.core, "oldest-proposed", "true").unwrap();
@@ -1258,7 +854,7 @@ async fn a_one_off_name_proposed_twice_fails_until_its_first_block_drops() {
 
     assert_eq!(
         taken,
-        "name disk is taken by a kept one-off block; pick another, or ask to rerun that one"
+        "name disk is taken by a kept block; pick another, or ask to rerun that one"
     );
     assert_eq!(free.unwrap().name.as_deref(), Some("disk"));
 }
@@ -1267,16 +863,11 @@ async fn a_one_off_name_proposed_twice_fails_until_its_first_block_drops() {
 async fn a_one_off_name_i_use_is_refused_to_an_agent_with_no_hint_to_rerun_it() {
     let h = harness();
     saved_bash_session(&h.core, "sh");
-    h.core
-        .add_my_one_off_block("sh", "df -h", "disk", "")
-        .unwrap();
+    h.core.add_my_block("sh", "df -h", "disk", "").unwrap();
 
     let taken = propose_one_off(&h.core, "disk", "df -h").err().unwrap();
 
-    assert_eq!(
-        taken,
-        "name disk is taken by a kept one-off block; pick another"
-    );
+    assert_eq!(taken, "name disk is taken by a kept block; pick another");
 }
 
 #[tokio::test]
@@ -1288,10 +879,7 @@ async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
     h.core.save_session(def).unwrap();
     let asked = propose_one_off(&h.core, "disk", "echo first-run").unwrap();
     wait_for(&h.core, &asked.id, BlockState::Finished).await;
-    let busy = h
-        .core
-        .add_my_one_off_block("sh", "sleep 30", "", "")
-        .unwrap();
+    let busy = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
     h.core.approve_run(&busy.id, None, None).unwrap();
     wait_for(&h.core, &busy.id, BlockState::Running).await;
     h.core
@@ -1317,15 +905,12 @@ async fn a_new_one_off_block_is_kept_when_every_other_kept_block_is_busy() {
     let mut def = h.core.session("sh").unwrap();
     def.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
-    let busy = h
-        .core
-        .add_my_one_off_block("sh", "sleep 30", "", "")
-        .unwrap();
+    let busy = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
     h.core.approve_run(&busy.id, None, None).unwrap();
     wait_for(&h.core, &busy.id, BlockState::Running).await;
     propose_one_offs(&h.core, 0..100);
 
-    let mine = h.core.add_my_one_off_block("sh", "uptime", "", "").unwrap();
+    let mine = h.core.add_my_block("sh", "uptime", "", "").unwrap();
 
     assert_eq!(one_off_ids(&h.core).len(), ONE_OFF_KEPT + 2);
     assert_eq!(one_off_ids(&h.core).last(), Some(&mine.id));
@@ -1435,10 +1020,7 @@ async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_i_wrote() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     propose_one_off(&h.core, "waiting", "true").unwrap();
-    let mine = h
-        .core
-        .add_my_one_off_block("sh", "true", "mine", "")
-        .unwrap();
+    let mine = h.core.add_my_block("sh", "true", "mine", "").unwrap();
     h.core.approve_run(&mine.id, None, None).unwrap();
     wait_for(&h.core, &mine.id, BlockState::Finished).await;
     let running = propose_one_off(&h.core, "running", "sleep 5").unwrap();
@@ -1457,8 +1039,8 @@ async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_i_wrote() {
         [
             "the block already waits for the owner to run it".to_string(),
             "the block is running; read it once it ends".to_string(),
-            "no kept one-off block is named mine: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
-            "no kept one-off block is named gone: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
+            "no kept block is named mine: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
+            "no kept block is named gone: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
         ]
     );
 }
@@ -1510,10 +1092,7 @@ async fn a_new_proposal_under_a_rejected_name_is_the_one_an_agent_reads() {
 
     let again = propose_one_off(&h.core, "load", "echo again").unwrap();
 
-    assert_eq!(
-        h.core.agents_one_off_block_named("load").unwrap().id,
-        again.id
-    );
+    assert_eq!(h.core.agents_block_named("load").unwrap().id, again.id);
     assert_eq!(one_off_ids(&h.core), [rejected.id, again.id]);
 }
 
@@ -1533,16 +1112,10 @@ async fn a_rejected_one_off_block_is_deleted_by_hand() {
 async fn my_run_again_moves_a_one_off_block_to_the_top() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let older = h
-        .core
-        .add_my_one_off_block("sh", "echo older", "", "")
-        .unwrap();
+    let older = h.core.add_my_block("sh", "echo older", "", "").unwrap();
     h.core.approve_run(&older.id, None, None).unwrap();
     wait_for(&h.core, &older.id, BlockState::Finished).await;
-    let newer = h
-        .core
-        .add_my_one_off_block("sh", "echo newer", "", "")
-        .unwrap();
+    let newer = h.core.add_my_block("sh", "echo newer", "", "").unwrap();
 
     h.core.rerun_block(&older.id).unwrap();
 
@@ -1578,10 +1151,7 @@ async fn a_one_off_block_running_at_a_restart_loads_failed_and_a_proposed_one_st
     let h = harness();
     bash_session(&h.core, "sh").await;
     let proposed = propose_one_off(&h.core, "proposed", "true").unwrap();
-    let running = h
-        .core
-        .add_my_one_off_block("sh", "sleep 30", "", "")
-        .unwrap();
+    let running = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
 
@@ -1611,7 +1181,7 @@ async fn a_secret_is_masked_in_the_one_off_file() {
             true,
         )
         .unwrap();
-    h.core.set_one_off_profile(Some("ops".into())).unwrap();
+    set_profile(&h.core, "ops");
 
     one_off_that_ran(&h.core, "token", "echo {{token}}").await;
 
@@ -1632,7 +1202,7 @@ async fn a_rejected_twin_stays_out_of_reach_once_its_successor_is_deleted() {
 
     h.core.delete_block(&successor.id).unwrap();
 
-    assert!(h.core.agents_one_off_block_named("load").is_none());
+    assert!(h.core.agents_block_named("load").is_none());
     assert_eq!(one_off_ids(&h.core), [rejected.id]);
 }
 
@@ -1669,7 +1239,7 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     let block = wait_for(&h.core, &id, BlockState::Finished).await;
     assert_eq!(block.output.as_deref(), Some("hello"));
     assert!(h.core.one_off_blocks_oldest_first().is_empty());
-    assert!(h.core.agents_one_off_block_named("hello").is_none());
+    assert!(h.core.agents_block_named("hello").is_none());
     assert!(h.core.rerun_block(&id).is_err());
     h.core.create_profile("test").unwrap();
     h.core
@@ -1728,4 +1298,38 @@ fn buttons_explain_empty_and_invalid_folders() {
     assert!(page.contains("no session named missing"));
     assert!(page.contains("invalid name is not a valid block name"));
     assert!(!page.contains("<button"));
+}
+
+fn set_profile(core: &Core, profile: &str) {
+    let mut def = core.session("sh").unwrap();
+    def.profile = Some(profile.into());
+    core.save_session(def).unwrap();
+}
+
+#[test]
+fn old_state_and_variable_files_load_and_drop_unused_fields_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let variables = dir.path().join("variables.json");
+    std::fs::write(
+        &state,
+        r#"{"sessions":[],"passkeys":[],"notebooks":[{"name":"old"}],"one_off_profile":"old"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &variables,
+        r#"{"profiles":{},"notebooks":{"old":{"x":{"value":"secret","secret":true}}}}"#,
+    )
+    .unwrap();
+    let core = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
+    core.create_profile("test").unwrap();
+    core.save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    for file in [state, variables] {
+        assert!(!std::fs::read_to_string(file).unwrap().contains("old"))
+    }
+    assert!(
+        core.propose_block("sh", "true", HUMAN, &explained("why"))
+            .is_err()
+    );
 }
