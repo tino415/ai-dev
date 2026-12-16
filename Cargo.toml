@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.104"
 axum = { version = "0.8.9", features = ["ws"] }
+form_urlencoded = "1.2.2"
 futures = "0.3.34"
 hex = "0.4.3"
 http = "1.5.0"

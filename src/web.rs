@@ -155,6 +155,7 @@ pub fn router(app: App) -> Router {
         .route("/auth/register/finish", post(register_finish))
         .route("/auth/login/start", post(login_start))
         .route("/auth/login/finish", post(login_finish))
+        .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
         .with_state(app)
 }
@@ -175,7 +176,14 @@ async fn require_login(State(app): State<App>, request: Request, next: Next) -> 
         return next.run(request).await;
     }
     if request.method() == axum::http::Method::GET {
-        Redirect::to("/login").into_response()
+        let uri = request
+            .uri()
+            .path_and_query()
+            .map_or("/", |value| value.as_str());
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("next", uri)
+            .finish();
+        Redirect::to(&format!("/login?{query}")).into_response()
     } else {
         (StatusCode::UNAUTHORIZED, "sign in with your passkey").into_response()
     }

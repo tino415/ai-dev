@@ -791,3 +791,22 @@ async fn the_login_page_lets_the_phone_keyboard_cover_it() {
     let viewport = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">";
     assert!(page.contains(viewport), "{page}");
 }
+
+#[tokio::test]
+async fn signed_out_links_keep_the_path_and_query() {
+    let s = server().await;
+    for (path, target) in [
+        ("/b/abc", "/login?next=%2Fb%2Fabc"),
+        ("/?session=sh", "/login?next=%2F%3Fsession%3Dsh"),
+    ] {
+        let response = s
+            .client
+            .get(format!("{}{path}", s.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 303);
+        assert_eq!(response.headers()["location"], target);
+    }
+    assert!(s.auth.open_session().contains("; SameSite=Lax;"));
+}

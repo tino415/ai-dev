@@ -23,6 +23,9 @@ Settings, all environment variables: `AI_DEV_HOME` (default `~/.local/share/ai-d
 to its host, so use one origin only: the tailnet address, not a second `.localhost` name),
 `AI_DEV_AGENT_TOKEN_FILE` (default `$AI_DEV_HOME/agent_token`), `AI_DEV_TMUX_SOCKET` (default `ai-dev`).
 
+Links from chat open with your existing session cookie (`SameSite=Lax`). If you need to sign in or
+enroll a passkey, the browser returns to the original local path and query.
+
 New sessions run your login shell with `-l`, so tools and their auth plugins resolve as in your terminal.
 
 The NixOS module (`services.ai-dev`) writes a random agent token once under `/var/lib/ai-dev` and installs a

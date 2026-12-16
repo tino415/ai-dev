@@ -35,13 +35,9 @@ pub fn app_router(core: Arc<Core>, auth: Arc<Auth>, allowed_hosts: Vec<String>) 
                 .with_legacy_session_mode(false)
                 .with_json_response(true),
         );
-    let mcp =
-        Router::new()
-            .nest_service("/mcp", mcp_service)
-            .layer(middleware::from_fn_with_state(
-                Arc::clone(&auth),
-                require_static_token,
-            ));
+    let mcp = Router::new().nest_service("/mcp", mcp_service).route_layer(
+        middleware::from_fn_with_state(Arc::clone(&auth), require_static_token),
+    );
     web::router(web::App { core, auth }).merge(mcp)
 }
 
