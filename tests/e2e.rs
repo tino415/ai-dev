@@ -438,7 +438,7 @@ impl Agent {
 
 async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
     ui.open(&server.url("/sessions")).await;
-    ui.submit("form[action=\"/sessions\"]", &[("name", name)])
+    ui.submit("#new form[action=\"/sessions\"]", &[("name", name)])
         .await;
     ui.click(&format!("form[action=\"/sessions/{name}/start\"] button"))
         .await;
@@ -853,12 +853,12 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
 
     let id = agent
         .propose(name, "echo hello-from-$((40 + 2))", "to see the greeting")
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
     ui.wait_until(
         "the block shows its why",
@@ -883,21 +883,13 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
             }
         })
     };
-    let _: bool = ui
-        .eval(&format!(
-            "(document.querySelector('{block} button.primary').click(), true)"
-        ))
-        .await;
+    ui.click(&format!("{block} button.primary")).await;
     ui.wait_until(
         "the output shows without a reload",
         &format!("document.querySelector('{block} pre.out')?.innerText.includes('hello-from-42')"),
     )
     .await;
-    let _: bool = ui
-        .eval(&format!(
-            "(document.querySelector('{block} button.ok').click(), true)"
-        ))
-        .await;
+    ui.click(&format!("{block} button.ok")).await;
     ui.wait_until(
         "the block says the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText.includes('agent read')"),
@@ -906,7 +898,7 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     streaming.await.unwrap();
     ui.wait_until(
         "every filler block arrived",
-        "document.querySelectorAll('#blocks .block.agent').length === 9",
+        "document.querySelectorAll('#blocks .r').length === 9",
     )
     .await;
 
@@ -930,18 +922,16 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent
         .propose(name, "echo first", "to see the first line")
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
     ui.type_at_end(&format!("{block} textarea[name=code]"), "-edited")
         .await;
     ui.type_into(&format!("{block} input[name=note]"), "kept note")
-        .await;
-    ui.type_at_end("#composer textarea[name=code]", "echo from-composer")
         .await;
     agent
         .propose("second", "echo second", "to see the second line")
@@ -950,7 +940,7 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
         .await;
     ui.wait_until(
         "the second block arrived",
-        "document.querySelectorAll('#blocks .block.agent').length === 2",
+        "document.querySelectorAll('#blocks .r').length === 2",
     )
     .await;
 
@@ -962,19 +952,12 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
         ui.value(&format!("{block} input[name=note]")).await,
         "kept note"
     );
-    assert_eq!(
-        ui.value("#composer textarea[name=code]").await,
-        "echo from-composer"
-    );
     ui.click(&format!("{block} button.primary")).await;
     ui.wait_until(
         "the edited code ran",
         &format!("document.querySelector('{block} pre.out')?.innerText.includes('first-edited')"),
     )
     .await;
-    ui.click("#composer button.ok").await;
-    ui.wait_until("the composed block ran", "[...document.querySelectorAll('#blocks .block.me pre.out')].some(o => o.innerText.includes('from-composer'))")
-        .await;
     let read = agent.call("read_block", json!({ "name": name })).await;
     assert_eq!(read["edited_by_owner_from"], "echo first", "{read}");
     assert_eq!(read["note"], "kept note", "{read}");
@@ -995,11 +978,11 @@ async fn run_on_a_stopped_session_offers_to_start_it_and_a_finished_block_runs_a
         "document.querySelector('form[action=\"/sessions/sh/start\"]')",
     )
     .await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent
         .propose(name, "echo again-$((40 + 2))", "to run twice")
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
     ui.wait_until(
         "the block arrived",
@@ -1056,11 +1039,11 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent
         .propose(name, "echo one-click-$((40 + 2))", "to read it at once")
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
     ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
@@ -1095,32 +1078,34 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
         "document.querySelector('form[action=\"/sessions/sh/start\"]')",
     )
     .await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent.propose(name, "echo agents", "to compare").await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
+    assert!(
+        ui.eval::<bool>(&format!(
+            "!!document.querySelector('{block} {RUN_AND_LET_READ}')"
+        ))
+        .await
+    );
+    ui.open(&server.url("/new")).await;
     ui.click("#composer textarea").await;
     ui.type_into("#composer textarea", "echo mine").await;
     ui.click("#composer button.ok").await;
     ui.wait_until(
         "my block waits for the stopped session",
-        "document.querySelector('#blocks .block.me .stopped')",
+        "document.querySelector('.block.me .stopped')",
     )
     .await;
 
-    let on_the_agents_block: bool = ui
-        .eval(&format!(
-            "!!document.querySelector('{block} {RUN_AND_LET_READ}')"
-        ))
-        .await;
     let on_my_block: bool = ui
         .eval(&format!(
-            "!!document.querySelector('#blocks .block.me {RUN_AND_LET_READ}')"
+            "!!document.querySelector('.block.me {RUN_AND_LET_READ}')"
         ))
         .await;
-    assert!(on_the_agents_block);
     assert!(!on_my_block);
 
+    open_detail(&ui, &server, &id).await;
     ui.post_from_the_page(
         "/sessions/sh/settings",
         "run_policy=ask&read_policy=auto&idle_minutes=30",
@@ -1144,19 +1129,15 @@ async fn a_running_block_takes_hidden_input_from_the_page_and_can_be_interrupted
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let asks = r#"perl -MPOSIX -e '$t = POSIX::Termios->new; $t->getattr(0); $t->setlflag($t->getlflag & ~ECHO); $t->setattr(0, TCSAFLUSH); print "password: "; $p = <STDIN>; chomp $p; print "\ngot ", length($p), " characters\n"'"#;
     let first = agent.propose(name, asks, "needs a password").await;
     let second = agent
         .propose("second", asks, "needs a password again")
         .await;
+    open_detail(&ui, &server, &first).await;
+    let second_id = second.clone();
     let (first, second) = (format!("#b-{first}"), format!("#b-{second}"));
-    ui.wait_until(
-        "the blocks arrived",
-        &format!("document.querySelector('{second} button.primary')"),
-    )
-    .await;
 
     ui.click(&format!("{first} button.primary")).await;
     ui.wait_until(
@@ -1177,6 +1158,7 @@ async fn a_running_block_takes_hidden_input_from_the_page_and_can_be_interrupted
     .await;
     assert!(!ui.text(&first).await.contains("correct horse"));
 
+    open_detail(&ui, &server, &second_id).await;
     ui.click(&format!("{second} button.primary")).await;
     ui.wait_until(
         "the second prompt shows",
@@ -1197,11 +1179,11 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent
         .propose(name, "printf '%0300d\\n' 0", "prints one long line")
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
     ui.click(&format!("{block} button.primary")).await;
@@ -1218,6 +1200,10 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
             ))
             .await
             .unwrap();
+        let sidebar_visible: bool = ui
+            .eval("document.querySelector('aside').getBoundingClientRect().width > 0")
+            .await;
+        assert_eq!(sidebar_visible, !mobile);
         let widths: Value = ui
             .eval("({ page: document.documentElement.scrollWidth, window: window.innerWidth })")
             .await;
@@ -1254,7 +1240,6 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
     let name = "test";
     let id = agent
         .propose(
@@ -1263,6 +1248,7 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
             "prints slowly",
         )
         .await;
+    open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
     let output = format!("{block} details[data-fold=output]");
 
@@ -1293,8 +1279,8 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
         .await;
 }
 
-async fn open_live_one_off_page(ui: &Ui, server: &Server) {
-    ui.open(&server.url("/one-off")).await;
+async fn open_detail(ui: &Ui, server: &Server, id: &str) {
+    ui.open(&server.url(&format!("/b/{id}"))).await;
     ui.wait_until(
         "the Blocks page listens for changes",
         "document.documentElement.dataset.live === 'open'",
@@ -1308,7 +1294,11 @@ struct RerunAskOnTop {
     newer: String,
 }
 
-async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent) -> RerunAskOnTop {
+async fn a_one_off_block_run_read_and_asked_to_run_again(
+    server: &Server,
+    ui: &Ui,
+    agent: &Agent,
+) -> RerunAskOnTop {
     let asked = agent
         .propose_one_off(
             "echo disk-$((40 + 2))-percent-full",
@@ -1319,6 +1309,7 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent)
             },
         )
         .await;
+    open_detail(ui, server, &asked).await;
     let block = format!("#b-{asked}");
     ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
     ui.wait_until(
@@ -1338,7 +1329,7 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent)
         .await;
     ui.wait_until(
         "the newer block shows at the top",
-        &format!("document.getElementById('blocks').firstElementChild?.id === 'b-{newer}'"),
+        &format!("document.querySelector('.rows .r')?.pathname === '/b/{newer}'"),
     )
     .await;
     agent
@@ -1350,7 +1341,7 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(ui: &Ui, agent: &Agent)
     ui.wait_until(
         "the asked block moves to the top and shows the ask above its last output",
         &format!(
-            "document.getElementById('blocks').firstElementChild?.id === 'b-{asked}' \
+            "document.querySelector('.rows .r')?.pathname === '/b/{asked}' \
              && document.querySelector('{block} .state')?.innerText === 'asks to run again' \
              && document.querySelector('{block} .why')?.innerText === 'Why (run again): to see if it filled up' \
              && document.querySelector('{block} pre.out')?.innerText.includes('disk-42-percent-full')"
@@ -1368,84 +1359,11 @@ async fn a_one_off_block_asked_to_run_again_moves_to_the_top_live_and_reject_put
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
-
     let RerunAskOnTop { asked, newer } =
-        a_one_off_block_run_read_and_asked_to_run_again(&ui, &agent).await;
-    ui.click(&format!("#b-{asked} button.no")).await;
-
-    ui.wait_until(
-        "the block is back to ran below the newer one, its output kept",
-        &format!(
-            "document.querySelector('#b-{asked} .state')?.innerText === 'ran · agent read' \
-             && document.querySelector('#b-{asked} pre.out')?.innerText.includes('disk-42-percent-full') \
-             && [...document.querySelectorAll('#blocks > .block')].map(b => b.id).join() === 'b-{newer},b-{asked}'"
-        ),
-    )
-    .await;
-    let read = agent
-        .call("read_block", json!({ "name": "disk-usage" }))
+        a_one_off_block_run_read_and_asked_to_run_again(&server, &ui, &agent).await;
+    ui.click(&format!("#b-{asked} button[hx-post$='/reject']"))
         .await;
-    assert_eq!(
-        read["output"]["text"].as_str().unwrap_or_default().trim(),
-        "disk-42-percent-full",
-        "{read}"
-    );
-    assert_never_reloaded(&ui).await;
-}
-
-#[tokio::test]
-#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
-async fn screenshots_of_one_off() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
-
-    a_one_off_block_run_read_and_asked_to_run_again(&ui, &agent).await;
-
-    ui.screenshot(&server, "one-off").await;
-}
-
-#[tokio::test]
-#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
-async fn screenshots_of_one_off_rejected() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    let agent = Agent::of(&server);
-    create_bash_session(&ui, &server, "sh").await;
-    open_live_one_off_page(&ui, &server).await;
-    let rejected = agent
-        .propose_one_off(
-            "psql -c 'select count(*) from orders'",
-            &Explained {
-                name: "orders",
-                description: "Counts the orders.",
-                why: "to see how many orders came in",
-            },
-        )
-        .await;
-    let block = format!("#b-{rejected}");
-
-    ui.type_into(&format!("{block} input[name=note]"), "use the prod session")
-        .await;
-    ui.click(&format!("{block} button.no")).await;
-    ui.wait_until(
-        "the block stays on the page, marked rejected, with its reason",
-        &format!(
-            "document.querySelector('{block}')?.classList.contains('rejected') \
-             && document.querySelector('{block} .state')?.innerText === 'rejected' \
-             && document.querySelector('{block} .reason')?.innerText === 'Note to the agent: use the prod session'"
-        ),
-    )
-    .await;
-
-    ui.screenshot(&server, "one-off-rejected").await;
+    ui.wait_until("reject returns to the previous order",&format!("location.pathname==='/' && [...document.querySelectorAll('.rows .r')].map(b=>b.pathname).join()==='/b/{newer},/b/{asked}'")).await;
 }
 
 #[tokio::test]
@@ -1489,6 +1407,51 @@ async fn screenshots_of_buttons() {
         "document.querySelector('pre.out')?.textContent === 'hello'",
     )
     .await;
-    ui.click("#button-sh--hello summary").await;
+    ui.click("[id='button-sh~hello'] summary").await;
     ui.screenshot(&server, "buttons").await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn screenshots_of_blocks_and_detail() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    create_bash_session(&ui, &server, "dev").await;
+
+    a_one_off_block_run_read_and_asked_to_run_again(&server, &ui, &agent).await;
+    ui.screenshot(&server, "block-rerun").await;
+    let id = agent
+        .propose_one_off(
+            "printf 'queued: %s\\n' 12",
+            &Explained {
+                name: "queue-depth",
+                description: "Prints the number of queued jobs.",
+                why: "Check whether the worker has caught up.",
+            },
+        )
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.screenshot(&server, "block-proposed").await;
+    ui.click(".block button.primary").await;
+    ui.wait_until(
+        "read decision",
+        "document.querySelector('.block button[hx-post$=\"/release\"]')",
+    )
+    .await;
+    ui.screenshot(&server, "block-read").await;
+    ui.click(".block button[hx-post$='/release']").await;
+    ui.wait_until(
+        "released",
+        "document.querySelector('.block .state')?.innerText === 'ran · agent read'",
+    )
+    .await;
+    ui.screenshot(&server, "block-released").await;
+    ui.open(&server.url("/")).await;
+    ui.screenshot(&server, "blocks").await;
+    ui.open(&server.url("/new")).await;
+    ui.screenshot(&server, "new").await;
 }

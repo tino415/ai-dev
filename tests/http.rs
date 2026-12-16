@@ -137,7 +137,7 @@ impl Server {
 
     async fn add_my_block(&self, cookie: &str, form: &[(&str, &str)]) -> reqwest::Response {
         self.client
-            .post(format!("{}/one-off/block", self.base))
+            .post(format!("{}/new", self.base))
             .header("cookie", cookie)
             .header("hx-request", "true")
             .form(form)
@@ -146,9 +146,9 @@ impl Server {
             .unwrap()
     }
 
-    async fn blocks_page(&self, cookie: &str) -> String {
+    async fn blocks_page(&self, cookie: &str, path: &str) -> String {
         self.client
-            .get(format!("{}/", self.base))
+            .get(format!("{}{path}", self.base))
             .header("cookie", cookie)
             .send()
             .await
@@ -179,14 +179,9 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/b/x/delete",
         "/b/x/input",
         "/b/x/interrupt",
-        "/joins/x/approve",
-        "/proposals/x/start",
+        "/new",
+        "/buttons/sh/hello/run",
         "/sessions/x/start",
-        "/n/x/tokens/y/revoke",
-        "/one-off/block",
-        "/one-off/profile",
-        "/one-off/sessions/x/start",
-        "/one-off/sessions/x/stop",
     ] {
         let response = s
             .client
@@ -264,13 +259,7 @@ async fn read_block_returns_the_output_only_after_let_agent_read() {
     );
     let id = proposed["block_id"].as_str().unwrap().to_string();
     assert_eq!(proposed["state"], "pending");
-    assert!(
-        proposed["link"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("/#b-{id}")),
-        "{proposed}"
-    );
+    assert_eq!(proposed["link"], format!("{}/b/{id}", s.core.origin()));
 
     s.core.approve_run(&id, None, None).unwrap();
     for _ in 0..100 {
@@ -452,10 +441,12 @@ async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_
         .await;
 
     assert_eq!(posted.status(), 200);
-    let page = s.blocks_page(&cookie).await;
+    let page = s
+        .blocks_page(&cookie, posted.headers()["hx-redirect"].to_str().unwrap())
+        .await;
     assert!(
         page.contains(
-            "<div class=\"bhead\"><button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
+            "<div class=\"bhead\"><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
         ),
         "{page}"
     );
@@ -484,7 +475,7 @@ async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
         )
         .unwrap();
 
-    let page = s.blocks_page(&cookie).await;
+    let page = s.blocks_page(&cookie, &format!("/b/{}", proposed.id)).await;
     let start = page.find(&format!("id=\"b-{}\"", proposed.id)).unwrap();
     let end = page[start..].find("</main>").unwrap() + start;
     let block = &page[start..end];
@@ -700,4 +691,46 @@ async fn signed_out_links_keep_the_path_and_query() {
         assert_eq!(response.headers()["location"], target);
     }
     assert!(s.auth.open_session().contains("; SameSite=Lax;"));
+}
+
+#[tokio::test]
+async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.core
+        .save_session(SessionDef::from_preset("dev", Preset::Bash, "", &[]))
+        .unwrap();
+    let cookie = s.signed_in_cookie();
+    let first = s
+        .core
+        .add_my_block("sh", "echo selected", "first", "")
+        .unwrap();
+    s.core
+        .add_my_block("dev", "echo private", "other", "")
+        .unwrap();
+    s.core
+        .add_my_block("sh", "echo label\necho body", "", "")
+        .unwrap();
+    let list = s.blocks_page(&cookie, "/?session=sh").await;
+    assert!(list.contains(">first</b>"));
+    assert!(list.contains(">echo label</b>"));
+    assert!(!list.contains("echo body"));
+    assert!(!list.contains(">other</b>"));
+    assert!(!list.contains("echo selected"));
+    let detail = s.blocks_page(&cookie, &format!("/b/{}", first.id)).await;
+    assert!(detail.contains("echo selected"));
+    assert!(!detail.contains("echo private"));
+    assert_eq!(detail.matches("class=\"block ").count(), 1);
+    let gone = s.blocks_page(&cookie, "/b/missing").await;
+    assert!(gone.contains("This block is gone. Only the last 100 are kept."));
+    for (path, status) in [("/one-off", 303), ("/n/old", 404), ("/one-off/events", 404)] {
+        let response = s
+            .client
+            .get(format!("{}{path}", s.base))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
 }

@@ -1,11 +1,11 @@
 pub mod auth;
 pub mod block_view;
+pub mod blocks;
 pub mod buttons;
 pub mod core;
 pub mod html;
 pub mod mcp;
 pub mod model;
-pub mod one_off_view;
 pub mod terminal_view;
 pub mod tmux;
 pub mod vars;

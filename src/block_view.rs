@@ -2,13 +2,6 @@ use crate::core::Core;
 use crate::html::esc;
 use crate::model::*;
 
-pub enum Part {
-    Block(String),
-    Sessions,
-    Composer,
-    Kept,
-}
-
 pub fn live(id: &str, event: &str, version: u64) -> String {
     format!(
         "id=\"{id}\" data-guard data-v=\"{version}\" sse-swap=\"{event}\" hx-target=\"this\" hx-swap=\"outerHTML\""
@@ -66,16 +59,7 @@ pub fn policy_text(def: &SessionDef) -> String {
     format!("{run} · {read}")
 }
 
-// variables
-
 // blocks
-
-pub fn block_or_gone(version: u64, core: &Core, id: &str) -> String {
-    match core.block(id) {
-        Some(block) => block_view(version, core, &block),
-        None => format!("<div {} hidden></div>", block_live(id, version)),
-    }
-}
 
 fn block_live(id: &str, version: u64) -> String {
     live(&format!("b-{id}"), &format!("b-{id}"), version)
@@ -122,13 +106,8 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     } else {
         String::new()
     };
-    let fold = if block.state == BlockState::Pending {
-        ""
-    } else {
-        "<button type=\"button\" class=\"bfold\" title=\"fold the block\" aria-expanded=\"true\"></button>"
-    };
     format!(
-        "<div class=\"block {side}{rejected}\" {live}><div class=\"bhead\">{fold}{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
+        "<div class=\"block {side}{rejected}\" {live}><div class=\"bhead\">{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
 <span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
         rejected = if rejected_one_off { " rejected" } else { "" },
@@ -152,7 +131,7 @@ fn reads_wait_for_a_click(core: &Core, block: &Block) -> bool {
             .is_some_and(|def| def.read_policy == Policy::Ask)
 }
 
-fn state_badge(block: &Block) -> (&'static str, String) {
+pub fn state_badge(block: &Block) -> (&'static str, String) {
     let outcome = if block.state == BlockState::Failed {
         "failed"
     } else {
@@ -250,7 +229,7 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
         .unwrap_or_default();
     let rerun = if block.state == BlockState::Rejected {
         format!(
-            "<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from the one-off page?\" data-working=\"Deleting…\">Delete</button></div>",
+            "<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from Blocks?\" data-working=\"Deleting…\">Delete</button></div>",
             id = block.id,
         )
     } else if matches!(block.state, BlockState::Finished | BlockState::Failed) {

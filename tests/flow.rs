@@ -367,7 +367,7 @@ async fn the_composer_keeps_the_session_i_last_ran_in_after_a_sessions_change() 
     h.core.add_my_block("second", "echo b", "", "").unwrap();
 
     h.core.stop_session("first").await;
-    let composer = ai_dev::one_off_view::render(&h.core, ai_dev::block_view::Part::Composer).await;
+    let composer = ai_dev::blocks::new_block(&h.core);
 
     assert!(
         composer.contains("<option selected>second</option>"),

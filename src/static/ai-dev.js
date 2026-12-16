@@ -6,7 +6,6 @@
   let stale = false;
 
   const versionOf = (html) => Number((/data-v="(\d+)"/.exec(html) || [])[1] || 0);
-  const idOf = (html) => (/id="([^"]+)"/.exec(html) || [])[1];
   const later = () => setTimeout(applyWaiting);
 
   function edited(root) {
@@ -76,21 +75,6 @@
       later();
       return;
     }
-    if (target.hasAttribute('data-move')) {
-      event.preventDefault();
-      const moved = document.getElementById(idOf(html));
-      const blocks = document.getElementById('blocks');
-      if (!moved || !blocks) return;
-      const above = document.getElementById((/data-below="([^"]+)"/.exec(html) || [])[1]);
-      if (above) above.after(moved);
-      else blocks.prepend(moved);
-      return;
-    }
-    if (target.hasAttribute('data-append')) {
-      const id = idOf(html);
-      if (id && document.getElementById(id)) event.preventDefault();
-      return;
-    }
     if (!target.hasAttribute('data-guard')) return;
     if (versionOf(html) < Number(target.dataset.v || 0)) {
       event.preventDefault();
@@ -129,7 +113,6 @@
   document.addEventListener('focusout', later);
   document.addEventListener('input', later);
   const foldKey = (block, part) => `ai-dev.fold.${block.id.replace(/^b-/, '')}.${part}`;
-  const foldable = (block) => !!block.querySelector('button.bfold');
 
   function remember(block, part, fold) {
     try { localStorage.setItem(foldKey(block, part), fold); } catch {}
@@ -139,27 +122,9 @@
     try { return localStorage.getItem(foldKey(block, part)); } catch { return null; }
   }
 
-  function showShut(block, folded) {
-    block.classList.toggle('shut', folded);
-    block.querySelector('button.bfold').setAttribute('aria-expanded', String(!folded));
-  }
-
-  function shut(block, folded) {
-    showShut(block, folded);
-    remember(block, 'block', folded ? 'folded' : 'open');
-  }
-
-  function openEveryPart(block) {
-    for (const part of block.querySelectorAll('details.part')) {
-      part.open = true;
-      remember(block, part.dataset.fold, 'open');
-    }
-  }
-
   function applyStoredFolds(root) {
     const blocks = [root, ...root.querySelectorAll('.block')].filter((el) => el.matches('.block[id^="b-"]'));
     for (const block of blocks) {
-      if (foldable(block)) showShut(block, stored(block, 'block') === 'folded');
       for (const part of block.querySelectorAll('details.part')) {
         const fold = stored(block, part.dataset.fold);
         if (fold) part.open = fold === 'open';
@@ -174,17 +139,6 @@
     if (summary) {
       const part = summary.parentElement;
       remember(part.closest('.block'), part.dataset.fold, part.open ? 'folded' : 'open');
-    }
-    const fold = event.target.closest('button.bfold');
-    if (fold) {
-      const block = fold.closest('.block');
-      shut(block, !block.classList.contains('shut'));
-    }
-    const all = event.target.closest('.foldall [data-all]');
-    if (!all) return;
-    for (const block of [...document.querySelectorAll('#blocks .block')].filter(foldable)) {
-      shut(block, all.dataset.all === 'shut');
-      if (all.dataset.all === 'open') openEveryPart(block);
     }
   });
 
