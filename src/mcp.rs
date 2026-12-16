@@ -52,6 +52,8 @@ struct ProposeBlockArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ReadBlockArgs {
+    /// Seconds to wait for the run and the read decision, up to 240. Omit for an immediate read.
+    wait_seconds: Option<u64>,
     /// The name given to propose_block
     name: String,
     /// Output page, from 1
@@ -133,11 +135,18 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Read a kept block by its name. Output is returned only after the owner released it; large output comes in pages."
+        description = "Read a block by name. Set wait_seconds to wait up to 240 seconds for a run and read decision. Only released output is returned, in pages."
     )]
     async fn read_block(&self, Parameters(args): Parameters<ReadBlockArgs>) -> String {
-        reply(Ok(match self.core.agents_block_named(&args.name) {
-            Some(block) => self.block_view(&block, args.page.unwrap_or(1)),
+        let seconds = args.wait_seconds.unwrap_or_default();
+        reply(Ok(match self.core.read_block(&args.name, seconds).await {
+            Some(block) => {
+                let mut view = self.block_view(&block, args.page.unwrap_or(1));
+                if seconds > 0 && block.state == BlockState::Pending {
+                    view["output"] = json!("waiting for the owner to run the block");
+                }
+                view
+            }
             None => removed(&args.name),
         }))
     }

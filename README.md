@@ -38,7 +38,9 @@ Connect to `/mcp` with the agent bearer token. Use `list_sessions()` to choose a
 
 `propose_block(agent, session, code, name, description, why)` returns a link to share with the owner.
 `agent` is a label. Any caller with the token can ask about agent blocks by name.
-`read_block(name)` returns the state and, once released, output. Pass `page` for more output.
+`read_block(name, wait_seconds)` waits for the run and read decision for up to 240 seconds. Omit
+`wait_seconds` or pass zero to check immediately. Rejection or removal ends the wait. If time runs
+out, the response gives the current state. Only released output is returned. Pass `page` for more.
 `rerun_block(agent, name, why)` asks for a fresh run and read decision.
 
 ## Blocks

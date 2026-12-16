@@ -442,6 +442,39 @@ impl Core {
         agents_one_off_named(&state, name).cloned()
     }
 
+    pub async fn read_block(&self, name: &str, wait_seconds: u64) -> Option<Block> {
+        let mut changes = self.subscribe();
+        let initial = self.agents_block_named(name)?;
+        if wait_seconds == 0 {
+            return Some(initial);
+        }
+        let deadline = tokio::time::Instant::now() + read_timeout(wait_seconds);
+        loop {
+            {
+                let state = self.state();
+                let block = state.blocks.iter().find(|block| block.id == initial.id)?;
+                let decided = match block.state {
+                    BlockState::Rejected | BlockState::Deleted => true,
+                    BlockState::Finished | BlockState::Failed => {
+                        block.read != ReadDecision::Undecided
+                            || state.persisted.sessions.iter().any(|session| {
+                                session.name == block.session && session.read_policy == Policy::Auto
+                            })
+                    }
+                    _ => false,
+                };
+                if decided || tokio::time::Instant::now() >= deadline {
+                    return Some(block.clone());
+                }
+            }
+            if let Ok(Err(broadcast::error::RecvError::Closed)) =
+                tokio::time::timeout_at(deadline, changes.recv()).await
+            {
+                return None;
+            }
+        }
+    }
+
     pub fn block(&self, id: &str) -> Option<Block> {
         self.state().blocks.iter().find(|b| b.id == id).cloned()
     }
@@ -1703,4 +1736,13 @@ pub struct Labels {
 
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn read_timeout(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.min(240))
+}
+
+#[test]
+fn a_read_waits_at_most_four_minutes() {
+    assert_eq!(read_timeout(u64::MAX), Duration::from_secs(240));
 }
