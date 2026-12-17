@@ -24,6 +24,7 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 use crate::auth::{Auth, PASSKEY_SCRIPT};
 use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
+use crate::buttons;
 use crate::core::{Change, Core, ListedSession, VariableScope};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
@@ -51,6 +52,26 @@ pub fn router(app: App) -> Router {
         .route("/find", get(finder_rows))
         .route("/buttons", get(buttons_page))
         .route("/buttons/{session}/{group}/{name}/run", post(run_button))
+        .route(
+            "/buttons/{session}/{group}/{name}/start-and-run",
+            post(start_button),
+        )
+        .route(
+            "/buttons/{session}/{group}/{name}/cancel-start",
+            post(cancel_button),
+        )
+        .route(
+            "/buttons/{session}/{group}/{name}/status",
+            get(button_status),
+        )
+        .route(
+            "/buttons/{session}/{group}/{name}/{id}/input",
+            post(button_input),
+        )
+        .route(
+            "/buttons/{session}/{group}/{name}/{id}/interrupt",
+            post(button_interrupt),
+        )
         .route("/one-off", get(|| async { Redirect::to("/") }))
         .route("/events", get(events))
         .route("/new", get(new_block).post(add_block))
@@ -1196,17 +1217,158 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
     )))
 }
 
+#[derive(Deserialize)]
+struct ButtonPath {
+    session: String,
+    group: String,
+    name: String,
+}
+
+impl ButtonPath {
+    fn card(&self, core: &Core, stopped: bool, error: Option<&str>) -> Result<Html<String>, Fail> {
+        let button = match buttons::find(core, &self.session, &self.group, &self.name) {
+            Ok(button) => button,
+            Err(reason) => {
+                let Some(run) = self.run(core) else {
+                    return Ok(Html(format!(
+                        r#"<article class="panel" id="button-{}~{}~{}"><strong>{}</strong><p class="err">{}</p></article>"#,
+                        esc(&self.session),
+                        esc(&self.group),
+                        esc(&self.name),
+                        esc(&self.name),
+                        esc(&reason)
+                    )));
+                };
+                buttons::Button {
+                    session: self.session.clone(),
+                    group: self.group.clone(),
+                    name: self.name.clone(),
+                    script: run.code,
+                    description: String::new(),
+                    error: Some(reason),
+                }
+            }
+        };
+        Ok(Html(buttons::card(core, &button, stopped, error)))
+    }
+
+    fn run(&self, core: &Core) -> Option<Block> {
+        core.button_run(&self.session, &self.group, &self.name)
+    }
+
+    fn require_running(&self, core: &Core, id: &str) -> Result<(), Fail> {
+        if self
+            .run(core)
+            .is_some_and(|run| run.id == id && run.state == BlockState::Running)
+        {
+            Ok(())
+        } else {
+            Err(bad("button is not running".into()))
+        }
+    }
+}
+
 async fn run_button(
     State(app): State<App>,
-    Path((session, group, name)): Path<(String, String, String)>,
-) -> Done {
+    Path(path): Path<ButtonPath>,
+) -> Result<Html<String>, Fail> {
+    let result = app
+        .core
+        .run_button(&path.session, &path.group, &path.name)
+        .await;
+    path.card(
+        &app.core,
+        matches!(result, Ok(None)),
+        result.err().as_deref(),
+    )
+}
+
+async fn start_button(
+    State(app): State<App>,
+    Path(path): Path<ButtonPath>,
+) -> Result<Html<String>, Fail> {
+    let result = app
+        .core
+        .start_and_run_button(&path.session, &path.group, &path.name)
+        .await;
+    path.card(
+        &app.core,
+        !matches!(result, Ok(Some(_))),
+        result.err().as_deref(),
+    )
+}
+
+async fn cancel_button(
+    State(app): State<App>,
+    Path(path): Path<ButtonPath>,
+) -> Result<Html<String>, Fail> {
+    if let Some(run) = path.run(&app.core).filter(|b| b.session_stopped) {
+        app.core.cancel_start(&run.id).map_err(bad)?;
+    }
+    path.card(&app.core, false, None)
+}
+
+#[derive(Deserialize)]
+struct ButtonPoll {
+    id: String,
+    state: BlockState,
+}
+
+async fn button_status(
+    State(app): State<App>,
+    Path(path): Path<ButtonPath>,
+    Query(poll): Query<ButtonPoll>,
+) -> Answer {
+    if let Some(run) = path.run(&app.core)
+        && run.id == poll.id
+        && matches!(run.state, BlockState::Queued | BlockState::Running)
+        && run.state == poll.state
+    {
+        return Ok(Html(esc(run.output.as_deref().unwrap_or_default())).into_response());
+    }
+    let card = path.card(&app.core, false, None)?;
+    Ok((
+        [
+            ("HX-Retarget", "closest article"),
+            ("HX-Reswap", "outerHTML"),
+        ],
+        card,
+    )
+        .into_response())
+}
+
+type ButtonRunPath = Path<(String, String, String, String)>;
+
+async fn button_input(
+    State(app): State<App>,
+    Path((session, group, name, id)): ButtonRunPath,
+    Form(form): Form<HiddenInputForm>,
+) -> Result<Html<String>, Fail> {
+    let path = ButtonPath {
+        session,
+        group,
+        name,
+    };
+    path.require_running(&app.core, &id)?;
     app.core
-        .run_button(&session, &group, &name)
+        .send_hidden_input(&id, &form.value)
         .await
         .map_err(bad)?;
-    Ok(Redirect::to(&format!(
-        "/buttons#button-{session}~{group}~{name}"
-    )))
+    path.card(&app.core, false, None)
+}
+
+async fn button_interrupt(
+    State(app): State<App>,
+    Path((session, group, name, id)): ButtonRunPath,
+) -> Result<Html<String>, Fail> {
+    let path = ButtonPath {
+        session,
+        group,
+        name,
+    };
+    path.require_running(&app.core, &id)?;
+    app.core.interrupt_block(&id).await.map_err(bad)?;
+    path.card(&app.core, false, None)
 }
 
 fn path_segment(name: &str) -> String {

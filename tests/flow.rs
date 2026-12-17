@@ -1230,7 +1230,12 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     let listed = ai_dev::buttons::list(&h.core).unwrap();
     assert_eq!(listed[0].session, "sh");
     assert_eq!(listed[0].description, "Says hello");
-    let id = h.core.run_button("sh", "tools", "hello").await.unwrap();
+    let id = h
+        .core
+        .run_button("sh", "tools", "hello")
+        .await
+        .unwrap()
+        .unwrap();
     let block = wait_for(&h.core, &id, BlockState::Finished).await;
     assert_eq!(block.output.as_deref(), Some("hello"));
     assert!(h.core.one_off_blocks_oldest_first().is_empty());
@@ -1249,7 +1254,12 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     def.settings.profile = Some("test".into());
     h.core.save_session(def).unwrap();
     std::fs::write(&script, "( echo {{name}} )\n").unwrap();
-    let second = h.core.run_button("sh", "tools", "hello").await.unwrap();
+    let second = h
+        .core
+        .run_button("sh", "tools", "hello")
+        .await
+        .unwrap()
+        .unwrap();
     wait_for(&h.core, &second, BlockState::Finished).await;
     assert!(h.core.block(&id).is_none());
     let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
@@ -1480,4 +1490,75 @@ async fn a_running_session_whose_folder_is_gone_is_listed_after_a_restart() {
     assert!(listed[0].folder.is_none());
     reopened.stop_session("sh").await;
     assert!(reopened.sessions().await.is_empty());
+}
+
+#[tokio::test]
+async fn button_start_validates_before_start_and_after_setup_and_rejects_duplicate_starts() {
+    let h = harness();
+    let folder = h.dir.path().join("sessions/sh/tools");
+    let script = folder.join("check");
+    let mut session = Session::from_preset(
+        "sh",
+        Preset::Bash,
+        "bash --norc",
+        &["echo {{missing}}".into()],
+    );
+    h.core.save_session(session.clone()).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    assert!(
+        h.core
+            .start_and_run_button("sh", "tools", "check")
+            .await
+            .is_err()
+    );
+    assert!(!h.core.is_running("sh").await);
+    std::fs::write(&script, "echo original").unwrap();
+    let error = h
+        .core
+        .start_and_run_button("sh", "tools", "check")
+        .await
+        .unwrap_err();
+    assert!(error.contains("setup failed"), "{error}");
+    assert!(!h.core.is_running("sh").await);
+    assert!(h.core.button_run("sh", "tools", "check").is_none());
+
+    session.def.setup_commands = vec![format!("echo 'echo updated' > '{}'", script.display())];
+    h.core.save_session(session).unwrap();
+    let start = || h.core.start_and_run_button("sh", "tools", "check");
+    let (a, b) = tokio::join!(start(), start());
+    assert_ne!(a.is_ok(), b.is_ok());
+    let id = a.or(b).unwrap().unwrap();
+    let done = wait_for(&h.core, &id, BlockState::Finished).await;
+    assert_eq!(done.output.as_deref(), Some("updated"));
+}
+
+#[tokio::test]
+async fn queued_button_has_no_controls_and_offers_restart_if_the_session_stops() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let folder = h.dir.path().join("sessions/sh/tools");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("check"), "echo ready").unwrap();
+    let first = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
+    h.core.approve_run(&first.id, None, None).unwrap();
+    wait_for(&h.core, &first.id, BlockState::Running).await;
+    let id = h
+        .core
+        .run_button("sh", "tools", "check")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(h.core.block(&id).unwrap().state, BlockState::Queued);
+    let card = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(!card.contains("type=\"password\""));
+    assert!(!card.contains("Interrupt"));
+    assert!(h.core.send_hidden_input(&id, "wrong").await.is_err());
+    assert!(h.core.interrupt_block(&id).await.is_err());
+    h.core.stop_session("sh").await;
+    wait_for_stopped_line(&h.core, &id).await;
+    assert!(
+        ai_dev::buttons::render(&h.core)
+            .unwrap()
+            .contains("Start sh and run")
+    );
 }

@@ -171,9 +171,15 @@ echo hello
 
 Buttons shows a heading per session and a subheading per group, both in name order. Groups are one level
 deep: a file beside `type`, `start` and `setup`, or a folder inside a group, is listed with its reason and no Run.
-Open Buttons with the session running. Run reads the file again and types it into that session
-with its profile variables filled in. The file needs no executable bit. Edit the file to change
+Run starts the script immediately in a running session. If the session is stopped, choose
+**Start and run** to start it and wait for setup, or **Cancel** to keep the previous output.
+Run reads the file again after setup and fills in the session's profile variables.
+The file needs no executable bit. Edit the file to change
 the script. The name before the first dot must be a unique block name in its group; the same name in two
 groups is two buttons.
+While the script runs, use **Send** for each password prompt or **Interrupt** to stop the script.
+Output shows `‹hidden input sent›` at each send and masks echoed values with `***`.
+If a program echoes a password, the raw terminal log in `runtime/` can contain it until the session stops.
+
 Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)
 and take no space in the list of 100 blocks.
