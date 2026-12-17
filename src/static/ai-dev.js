@@ -159,4 +159,157 @@
     event.target.closest('#flash').hidden = true;
     later();
   });
+
+  const onMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  const finderLink = () => document.querySelector('header nav a.finder');
+  let finder = null;
+
+  if (onMac && finderLink()) finderLink().querySelector('kbd').textContent = '⌘ K';
+
+  function isFinderKey(event) {
+    const modifier = onMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    return modifier && !event.altKey && !event.shiftKey
+      && (event.key.toLowerCase() === 'k' || event.code === 'KeyK');
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (finder && event.key === 'Escape') {
+      event.preventDefault();
+      closeFinder();
+    } else if (isFinderKey(event) && finderLink()) {
+      event.preventDefault();
+      openFinder();
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('header nav a.finder')) return;
+    event.preventDefault();
+    openFinder();
+  });
+
+  async function openFinder() {
+    if (finder) { finder.input.focus(); return; }
+    const over = document.createElement('div');
+    over.className = 'over';
+    over.id = 'finder';
+    over.innerHTML = '<div class="palette" role="dialog" aria-label="Find a block or a button">'
+      + '<input placeholder="block or button name" autocomplete="off" autocapitalize="none" spellcheck="false">'
+      + '<div class="rows"></div>'
+      + '<div class="hint"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> opens · <kbd>Esc</kbd> closes</div></div>';
+    document.body.append(over);
+    finder = { over, input: over.querySelector('input'), list: over.querySelector('.rows'), rows: null, shown: [], selected: 0 };
+    over.addEventListener('click', (event) => {
+      if (event.target === over) closeFinder();
+      else if (event.target.closest('a.r')) closeFinder();
+    });
+    finder.input.addEventListener('input', () => { finder.selected = 0; showRows(); });
+    finder.input.addEventListener('keydown', moveOrOpen);
+    finder.input.focus();
+    const opened = finder;
+    const rows = await finderRows();
+    if (finder !== opened) return;
+    if (rows) {
+      finder.rows = rows;
+      showRows();
+    } else {
+      finder.list.replaceChildren(notice('The names did not load; reload the page to sign in again.'));
+    }
+  }
+
+  async function finderRows() {
+    try {
+      const response = await fetch('/find', { headers: { accept: 'application/json' } });
+      return response.ok && !response.redirected ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function closeFinder() {
+    finder.over.remove();
+    finder = null;
+  }
+
+  function showRows() {
+    if (!finder.rows) return;
+    const typed = finder.input.value.trim();
+    finder.shown = finder.rows
+      .map((row, order) => ({ row, order, match: matchOf(row.name, typed) }))
+      .filter((candidate) => candidate.match)
+      .sort((a, b) => a.match.rank - b.match.rank || a.order - b.order);
+    finder.list.replaceChildren(...finder.shown.map(({ row, match }) => rowLink(row, match.marks)));
+    if (!finder.shown.length) finder.list.append(nothingFound(typed));
+    select();
+  }
+
+  function matchOf(name, typed) {
+    const lower = name.toLowerCase();
+    const wanted = typed.toLowerCase();
+    const at = lower.indexOf(wanted);
+    const span = (start) => [...wanted].map((_, offset) => start + offset);
+    if (at === 0) return { rank: 0, marks: span(0) };
+    if (at > 0) return { rank: 1, marks: span(at) };
+    const marks = [];
+    for (const letter of wanted) {
+      const found = lower.indexOf(letter, marks.length ? marks[marks.length - 1] + 1 : 0);
+      if (found < 0) return null;
+      marks.push(found);
+    }
+    return { rank: 2, marks };
+  }
+
+  function rowLink(row, marks) {
+    const link = document.createElement('a');
+    link.className = 'r';
+    link.href = row.href;
+    const session = Object.assign(document.createElement('span'), { className: 'to', textContent: `→ ${row.session}` });
+    const kind = Object.assign(document.createElement('span'), { className: 'kindof', textContent: row.kind });
+    link.append(markedName(row.name, marks), session, kind);
+    return link;
+  }
+
+  function markedName(name, marks) {
+    const bold = document.createElement('b');
+    let start = 0;
+    while (start < name.length) {
+      const marked = marks.includes(start);
+      let end = start;
+      while (end < name.length && marks.includes(end) === marked) end += 1;
+      const text = name.slice(start, end);
+      bold.append(marked ? Object.assign(document.createElement('mark'), { textContent: text }) : text);
+      start = end;
+    }
+    return bold;
+  }
+
+  function nothingFound(typed) {
+    return notice(typed ? `No block or button is named like "${typed}".` : 'No named blocks or buttons yet.');
+  }
+
+  function notice(text) {
+    return Object.assign(document.createElement('div'), { className: 'none', textContent: text });
+  }
+
+  function select() {
+    [...finder.list.querySelectorAll('a.r')].forEach((link, index) => {
+      link.classList.toggle('sel', index === finder.selected);
+      if (index === finder.selected) link.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function moveOrOpen(event) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      finder.selected = Math.min(Math.max(finder.selected + step, 0), Math.max(finder.shown.length - 1, 0));
+      select();
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const chosen = finder.shown[finder.selected];
+      if (!chosen) return;
+      closeFinder();
+      location.assign(chosen.row.href);
+    }
+  }
 })();
