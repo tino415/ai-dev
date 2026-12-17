@@ -184,6 +184,7 @@ Every other visible file is a button, with or without an extension; `start.sh` i
 files are left out. Buttons shows a heading per session, its buttons without a group first, then a subheading
 per group, all in name order. Groups are one level deep: a folder inside a group is listed with its reason and
 no Run.
+Buttons lists each button's name and Run. The name opens the button's page with its description, script and last output, in a box of ten lines that scrolls.
 Run starts the script immediately in a running session. If the session is stopped, choose
 **Start and run** to start it and wait for setup, or **Cancel** to keep the previous output.
 Run reads the file again after setup and fills in the session's profile variables.
@@ -191,7 +192,7 @@ The file needs no executable bit. Edit the file to change
 the script. The name before the first dot must be a unique block name in its folder; a file that breaks
 this, or cannot be read, is listed with its reason and no Run. The same name in two folders is two buttons,
 each with its own last run.
-While the script runs, use **Send** for each password prompt or **Interrupt** to stop the script.
+While the script runs, use **Send** on the button's page for each password prompt or **Interrupt** to stop the script.
 Output shows `‹hidden input sent›` at each send and masks echoed values with `***`.
 
 Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)

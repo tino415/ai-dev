@@ -134,6 +134,31 @@
 
   document.addEventListener('htmx:load', (event) => applyStoredFolds(event.detail.elt));
 
+  const lastRunPlaces = new Map();
+  const sitsAtBottom = (box) => box.scrollHeight - box.scrollTop - box.clientHeight < 2;
+
+  function placeLastRun(box) {
+    const place = lastRunPlaces.get(box.closest('article')?.id);
+    box.scrollTop = !place || place.atBottom ? box.scrollHeight : place.top;
+  }
+
+  document.addEventListener('htmx:load', (event) => {
+    const root = event.detail.elt;
+    if (root.matches?.('pre.last-run')) placeLastRun(root);
+    root.querySelectorAll?.('pre.last-run').forEach(placeLastRun);
+  });
+  document.addEventListener('htmx:beforeSwap', (event) => {
+    const card = event.detail.target?.closest?.('article');
+    const box = card?.querySelector('pre.last-run');
+    if (box) lastRunPlaces.set(card.id, { atBottom: sitsAtBottom(box), top: box.scrollTop });
+  });
+  document.addEventListener('htmx:afterSwap', () => {
+    for (const card of lastRunPlaces.keys()) {
+      const box = document.getElementById(card)?.querySelector('pre.last-run');
+      if (box) placeLastRun(box);
+    }
+  });
+
   document.addEventListener('click', (event) => {
     const summary = event.target.closest('details.part > summary');
     if (summary) {
