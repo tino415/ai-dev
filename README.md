@@ -115,15 +115,16 @@ Variable values, including secrets,
 are in `variables.json` (mode 0600). Secret values are filled in when a block runs and masked in output;
 agents see only their names. Masking matches only the literal value, so a block that transforms a secret
 (`echo {{pw}} | base64`) prints something it cannot mask: keep the read policy at `ask` for sessions
-that use secrets. The raw terminal log in `runtime/` (mode 0600) holds typed secrets until the session stops.
+that use secrets. The raw terminal log in `runtime/` (mode 0600) keeps the commands a block typed, secret values
+included, until the session stops.
 
 ## Hidden input
 
 A running block shows its output so far, to you only, with a masked field and `Send`. `Send` types the field's
 text and Enter into the block's session, for a `sudo` password, an ssh passphrase or a `psql` prompt. The value is
 never stored or logged and is masked in the output; the output shows `‹hidden input sent›` where it went, and
-`read_block` says hidden input was sent, never the value. A program that echoes it puts it in the raw terminal
-log in `runtime/` like any typed text. `Interrupt` sends Ctrl-C. Only a passkey session can do either; the MCP
+`read_block` says hidden input was sent, never the value. Sent before the prompt appears, the value is echoed and
+kept in the raw terminal log in `runtime/`. `Interrupt` sends Ctrl-C. Only a passkey session can do either; the MCP
 endpoint has no such tool. `sudo`'s own credential cache is left alone, so later blocks in that session within
 its timeout run `sudo` without asking. A prompt not answered within the session's block seconds fails the block, and
 `Run again` retries it.
@@ -179,7 +180,6 @@ the script. The name before the first dot must be a unique block name in its gro
 groups is two buttons.
 While the script runs, use **Send** for each password prompt or **Interrupt** to stop the script.
 Output shows `‹hidden input sent›` at each send and masks echoed values with `***`.
-If a program echoes a password, the raw terminal log in `runtime/` can contain it until the session stops.
 
 Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)
 and take no space in the list of 100 blocks.
