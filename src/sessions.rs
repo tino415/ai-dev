@@ -105,16 +105,25 @@ pub fn create(root: &Path, def: &SessionDef) -> Result<()> {
         ErrorKind::AlreadyExists => format!("session {} already exists", def.name),
         _ => format!("sessions/{}/: {e}", def.name),
     })?;
-    for (file, text) in files_of(def) {
-        write_file(&folder, &def.name, file, &text)?;
+    let written = files_of(def)
+        .into_iter()
+        .try_for_each(|(file, text)| write_file(&folder, &def.name, file, &text));
+    if written.is_err() {
+        let _ = fs::remove_dir_all(&folder);
     }
-    Ok(())
+    written
 }
 
 pub fn write_changed(root: &Path, def: &SessionDef) -> Result<()> {
     let folder = root.join(&def.name);
+    let on_disk = read(root, &def.name).ok();
     for (file, text) in files_of(def) {
-        if read_file(&folder, &def.name, file)?.unwrap_or_default() != text {
+        let unchanged = on_disk.as_ref().is_some_and(|old| match file {
+            TYPE => old.preset == def.preset,
+            START => old.start_command == def.start_command,
+            _ => old.setup_commands == def.setup_commands,
+        });
+        if !unchanged {
             write_file(&folder, &def.name, file, &text)?;
         }
     }

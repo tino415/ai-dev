@@ -32,7 +32,8 @@ const STOPPED_WHILE_IT_RAN: &str = "ai-dev stopped while it ran";
 const ONE_OFF_FILE: &str = "one-off.json";
 const BUTTON_FILE: &str = "buttons.json";
 const SESSIONS_DIR: &str = "sessions";
-const UNKNOWN_SESSION: &str = "unknown session";
+const STATE_WITH_SESSIONS: &str = "state-with-sessions.json";
+pub const UNKNOWN_SESSION: &str = "unknown session";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -141,6 +142,9 @@ impl Core {
     pub fn open(dir: &Path, origin: &str, tmux_socket: &str) -> Result<Arc<Core>> {
         create_private_dir(&dir.join(SESSIONS_DIR))?;
         let mut persisted: Persisted = read_json(&dir.join("state.json"))?;
+        if !persisted.sessions.is_empty() {
+            keep_a_copy_once(&dir.join("state.json"), &dir.join(STATE_WITH_SESSIONS))?;
+        }
         let settings_changed =
             settings_kept_for_the_folders(&mut persisted, &dir.join(SESSIONS_DIR));
         if settings_changed {
@@ -227,14 +231,12 @@ impl Core {
 
     pub async fn sessions(&self) -> Vec<ListedSession> {
         let folders = self.session_folders();
-        let mut gone: Vec<String> = self
-            .state()
-            .last_activity
-            .keys()
-            .filter(|name| !folders.iter().any(|folder| &folder.name == *name))
-            .cloned()
+        let gone: Vec<String> = self
+            .tmux_or_recent_session_names()
+            .await
+            .into_iter()
+            .filter(|name| !folders.iter().any(|folder| &folder.name == name))
             .collect();
-        gone.sort();
         let mut listed = Vec::new();
         for folder in folders {
             listed.push(ListedSession {
@@ -257,11 +259,17 @@ impl Core {
         listed
     }
 
+    async fn tmux_or_recent_session_names(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self.tmux.session_names().await.into_iter().collect();
+        names.extend(self.state().last_activity.keys().cloned());
+        names
+    }
+
     pub fn session(&self, name: &str) -> Option<Session> {
         self.startable_session(name).ok()
     }
 
-    fn startable_session(&self, name: &str) -> Result<Session> {
+    pub fn startable_session(&self, name: &str) -> Result<Session> {
         let root = self.sessions_dir();
         match sessions::read(&root, name) {
             Ok(def) => Ok(Session {
@@ -431,10 +439,10 @@ impl Core {
 
     pub async fn reap_idle_sessions(&self) {
         let now = Instant::now();
-        let mut names: BTreeSet<String> = sessions::folder_names(&self.sessions_dir())
-            .into_iter()
-            .collect();
-        names.extend(self.state().last_activity.keys().cloned());
+        self.drop_settings_without_a_folder();
+        let folders = sessions::folder_names(&self.sessions_dir());
+        let mut names = self.tmux_or_recent_session_names().await;
+        names.extend(folders);
         for name in names {
             let lock = self.session_lock(&name);
             let Ok(_busy_starting_or_running) = lock.try_lock() else {
@@ -458,6 +466,21 @@ impl Core {
             } else if now.duration_since(last) >= idle_timeout {
                 self.stop_session(&name).await;
             }
+        }
+    }
+
+    fn drop_settings_without_a_folder(&self) {
+        let mut state = self.state();
+        let folders = sessions::folder_names(&self.sessions_dir());
+        let before = state.persisted.settings.len();
+        state
+            .persisted
+            .settings
+            .retain(|name, _| folders.contains(name));
+        if state.persisted.settings.len() != before
+            && let Err(error) = self.save_state(&state)
+        {
+            tracing::error!("state.json: {error}");
         }
     }
 
@@ -939,12 +962,15 @@ impl Core {
 
     async fn execute_block(&self, id: &str) {
         let Some(block) = self.block(id) else { return };
-        let Some(session) = self.session(&block.session) else {
-            return self.finish_block(
-                &block,
-                Err("session was deleted".into()),
-                &VariableSet::new(),
-            );
+        let session = match self.startable_session(&block.session) {
+            Ok(session) => session,
+            Err(error) => {
+                let reason = match error.as_str() {
+                    UNKNOWN_SESSION => "session was deleted".into(),
+                    _ => error,
+                };
+                return self.finish_block(&block, Err(reason), &VariableSet::new());
+            }
         };
         let def = &session.def;
         if !self.is_running(&def.name).await {
@@ -1872,4 +1898,13 @@ pub struct ListedSession {
     pub folder: Option<Folder>,
     pub settings: SessionSettings,
     pub running: bool,
+}
+
+fn keep_a_copy_once(file: &Path, copy: &Path) -> Result<()> {
+    if copy.exists() {
+        return Ok(());
+    }
+    std::fs::copy(file, copy)
+        .map(|_| ())
+        .map_err(|e| format!("{}: {e}", copy.display()))
 }

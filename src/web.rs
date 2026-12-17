@@ -660,7 +660,7 @@ fn delete_button(folder: &Folder, running: bool) -> String {
     );
     format!(
         "<button class=\"no\" hx-post=\"/sessions/{n}/delete\" hx-confirm=\"{question}\" data-working=\"Deleting…\">delete</button>",
-        n = esc(&folder.name),
+        n = esc(&path_segment(&folder.name)),
         question = esc(&question),
     )
 }
@@ -780,7 +780,9 @@ async fn update_session(
         .core
         .session(&name)
         .ok_or_else(|| bad("unknown session".into()))?;
-    if let Some(start_command) = form.start_command {
+    if let Some(start_command) = form.start_command
+        && start_command != def.start_command.replace('\n', "")
+    {
         def.start_command = start_command;
     }
     if let Some(setup_commands) = &form.setup_commands {
@@ -877,10 +879,11 @@ async fn terminal_socket(
             "the terminal answers pages of this origin only".into(),
         ));
     }
-    app.core
-        .session(&name)
-        .ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
-    if !app.core.is_running(&name).await {
+    let running = app.core.is_running(&name).await;
+    if !running && app.core.session(&name).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such session".into()));
+    }
+    if !running {
         return Err((
             StatusCode::CONFLICT,
             format!("session {name} is not running"),
@@ -1172,4 +1175,15 @@ async fn run_button(
     Ok(Redirect::to(&format!(
         "/buttons#button-{session}~{group}~{name}"
     )))
+}
+
+fn path_segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }

@@ -1398,6 +1398,8 @@ fn the_settings_of_an_old_state_file_stay_with_the_folder_of_the_same_name() {
     assert_eq!(dev.settings.run_policy, Policy::Auto);
     assert_eq!(dev.settings.read_policy, Policy::Auto);
     assert_eq!(dev.settings.idle_timeout_secs, 60);
+    let copy = std::fs::read_to_string(dir.path().join("state-with-sessions.json")).unwrap();
+    assert!(copy.contains("gone"));
     let saved = std::fs::read_to_string(&state).unwrap();
     assert!(!saved.contains("gone"));
     assert!(!saved.contains("start_command"));
@@ -1429,4 +1431,53 @@ fn a_session_folder_reads_missing_start_and_setup_as_empty_and_its_files_on_each
     let session = h.core.session("iex-dev").unwrap();
     assert_eq!(session.def.start_command, "iex -S mix");
     assert_eq!(session.def.setup_commands, ["alias A", "alias B"]);
+}
+
+#[test]
+fn saving_the_same_commands_leaves_hand_written_session_files_as_they_are() {
+    let h = harness();
+    let folder = h.dir.path().join("sessions/sh");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash").unwrap();
+    std::fs::write(folder.join("start"), "bash --norc").unwrap();
+    std::fs::write(folder.join("setup"), "cd /srv\n\nset -o pipefail").unwrap();
+    let mut session = h.core.session("sh").unwrap();
+    session.settings.run_policy = Policy::Auto;
+    h.core.save_session(session).unwrap();
+    let read = |file| std::fs::read_to_string(folder.join(file)).unwrap();
+    assert_eq!(read("type"), "bash");
+    assert_eq!(read("start"), "bash --norc");
+    assert_eq!(read("setup"), "cd /srv\n\nset -o pipefail");
+}
+
+#[tokio::test]
+async fn a_folder_that_returns_under_a_removed_name_asks_again() {
+    let h = harness();
+    let mut session = Session::from_preset("sh", Preset::Bash, "", &[]);
+    session.settings.run_policy = Policy::Auto;
+    h.core.save_session(session).unwrap();
+    let folder = h.dir.path().join("sessions/sh");
+    std::fs::remove_dir_all(&folder).unwrap();
+    h.core.reap_idle_sessions().await;
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash\n").unwrap();
+    assert_eq!(
+        h.core.session("sh").unwrap().settings.run_policy,
+        Policy::Ask
+    );
+}
+
+#[tokio::test]
+async fn a_running_session_whose_folder_is_gone_is_listed_after_a_restart() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    std::fs::remove_dir_all(h.dir.path().join("sessions/sh")).unwrap();
+    let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
+    let listed = reopened.sessions().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "sh");
+    assert!(listed[0].running);
+    assert!(listed[0].folder.is_none());
+    reopened.stop_session("sh").await;
+    assert!(reopened.sessions().await.is_empty());
 }

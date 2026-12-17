@@ -1,7 +1,7 @@
 use crate::block_view::{
     block_view, composer_card, live, policy_text, session_i_last_ran_in, state_badge,
 };
-use crate::core::Core;
+use crate::core::{Core, UNKNOWN_SESSION};
 use crate::html::{blocks_page, esc, page};
 use crate::model::Block;
 use std::collections::BTreeSet;
@@ -54,8 +54,17 @@ pub async fn detail(core: &Core, block: &Block, session: Option<&str>, version: 
 pub async fn session_line(core: &Core, block: &Block) -> String {
     let name = esc(&block.session);
     let live = live("session-line", "session-line", core.changes_so_far());
-    let Some(session) = core.session(&block.session) else {
-        return format!(r#"<div {live} class="sline">{name} · session deleted</div>"#);
+    let session = match core.startable_session(&block.session) {
+        Ok(session) => session,
+        Err(unknown) if unknown == UNKNOWN_SESSION => {
+            return format!(r#"<div {live} class="sline">{name} · session deleted</div>"#);
+        }
+        Err(cannot_start) => {
+            return format!(
+                r#"<div {live} class="sline">{name} · <span class="err">{}</span></div>"#,
+                esc(&cannot_start)
+            );
+        }
     };
     let running = core.is_running(&block.session).await;
     let status = if running { "running" } else { "stopped" };
