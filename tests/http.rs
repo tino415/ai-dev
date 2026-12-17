@@ -992,3 +992,63 @@ async fn a_folder_whose_type_is_not_one_of_the_four_is_listed_with_its_reason_an
         format!("session k8s cannot start: {reason}")
     );
 }
+
+#[tokio::test]
+async fn find_lists_named_blocks_newest_first_then_buttons_and_leaves_out_unnamed_blocks() {
+    let s = server().await;
+    with_a_session(&s).await;
+    let cookie = s.signed_in_cookie();
+    for (name, code) in [("pin-status", "git log -1"), ("", "uptime"), ("pods", "ls")] {
+        let posted = s
+            .add_my_block(
+                &cookie,
+                &[("session", "sh"), ("code", code), ("name", name)],
+            )
+            .await;
+        assert_eq!(posted.status(), 200);
+    }
+    let buttons = s.session_file("sh", "greetings");
+    std::fs::create_dir_all(&buttons).unwrap();
+    std::fs::write(buttons.join("hello.sh"), "echo hello\n").unwrap();
+    let id_of = |name: &str| {
+        s.core
+            .one_off_blocks_oldest_first()
+            .into_iter()
+            .find(|block| block.name.as_deref() == Some(name))
+            .unwrap()
+            .id
+    };
+
+    let rows: Value = s
+        .client
+        .get(format!("{}/find", s.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        rows,
+        json!([
+            { "name": "pods", "session": "sh", "kind": "block", "href": format!("/b/{}", id_of("pods")) },
+            { "name": "pin-status", "session": "sh", "kind": "block", "href": format!("/b/{}", id_of("pin-status")) },
+            { "name": "hello", "session": "sh", "kind": "button", "href": "/buttons#button-sh~greetings~hello" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn find_answers_only_a_signed_in_browser() {
+    let s = server().await;
+    let status = s
+        .client
+        .get(format!("{}/find", s.base))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(status.is_redirection() || status == 401, "{status}");
+}

@@ -48,6 +48,7 @@ fn bad(error: String) -> Fail {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(home))
+        .route("/find", get(finder_rows))
         .route("/buttons", get(buttons_page))
         .route("/buttons/{session}/{group}/{name}/run", post(run_button))
         .route("/one-off", get(|| async { Redirect::to("/") }))
@@ -1155,6 +1156,37 @@ async fn login_finish(
         .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
     app.core.update_passkey_counter(&result).map_err(bad)?;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn finder_rows(State(app): State<App>) -> Json<Value> {
+    let blocks = app
+        .core
+        .one_off_blocks_oldest_first()
+        .into_iter()
+        .rev()
+        .filter(|block| !block.state.is_dropped())
+        .filter_map(|block| {
+            let name = block.name?;
+            Some(json!({
+                "name": name,
+                "session": block.session,
+                "kind": "block",
+                "href": format!("/b/{}", block.id),
+            }))
+        });
+    let buttons = crate::buttons::list(&app.core)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|button| button.error.is_none())
+        .map(|button| {
+            json!({
+                "href": format!("/buttons#button-{}~{}~{}", button.session, button.group, button.name),
+                "name": button.name,
+                "session": button.session,
+                "kind": "button",
+            })
+        });
+    Json(Value::Array(blocks.chain(buttons).collect()))
 }
 
 async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {

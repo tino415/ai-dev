@@ -71,6 +71,12 @@ hyphens or underscores. Rejecting a block frees its name. Run again moves a bloc
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
 or Run and let read to release the result as soon as the command ends.
 
+## Find
+
+Ctrl+K, or ⌘K on a Mac, opens a finder of named blocks and buttons on every page with the nav;
+on the phone, tap Find. Typed letters match a name in order, and a name that starts with them
+comes first. Enter or a tap opens the block's page, or the button's place on Buttons.
+
 ## Colours
 
 Scripts are coloured by their session's type: bash as shell, iex as Elixir, psql and mysql as SQL.

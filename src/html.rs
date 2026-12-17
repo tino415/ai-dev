@@ -128,6 +128,20 @@ button.no { color: var(--bad); }
 .flash pre { flex: 1; margin: 0; color: var(--bad); background: transparent; padding: 4px 0; }
 .err { color: var(--bad); }
 code { font: 12px ui-monospace, monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; }
+header nav a.finder { display: inline-flex; gap: 6px; align-items: baseline; }
+kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; color: var(--muted); background: var(--panel); }
+@media (max-width: 800px) { header nav a.finder kbd { display: none; } }
+.over { position: fixed; inset: 0; z-index: 10; background: rgba(0,0,0,.35); padding: 56px 16px 16px; overflow-y: auto; }
+@media (max-width: 800px) { .over { padding-top: 16px; } }
+.palette { max-width: 560px; margin: 0 auto; background: var(--panel); border: 1px solid var(--agent); border-radius: 10px; box-shadow: 0 8px 32px rgba(0,0,0,.25); overflow: hidden; }
+.palette input { display: block; width: 100%; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 12px; font-size: 15px; }
+.palette input:focus { outline: none; }
+.palette .rows { border: 0; border-radius: 0; margin: 0; max-height: 360px; overflow-y: auto; }
+.palette .r mark { background: none; color: var(--agent); font-weight: 700; }
+.palette .r .kindof { margin-left: auto; font-size: 11px; color: var(--muted); }
+.palette .hint { padding: 6px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
+.palette .none { padding: 12px; color: var(--muted); font-size: 13px; }
+article.panel:target { border-color: var(--agent); }
 "#;
 
 pub const HTMX: &str = include_str!("static/htmx-2.0.11.min.js");
@@ -137,7 +151,7 @@ pub const PAGE_SCRIPT: &str = include_str!("static/ai-dev.js");
 const SCRIPTS: &str = "<script src=\"/static/htmx-2.0.11.min.js\"></script>\
 <script src=\"/static/htmx-ext-sse-2.2.4.js\"></script><script src=\"/static/ai-dev.js\"></script>";
 
-const NAV: &str = "<nav><a href=\"/\">Blocks</a><a href=\"/buttons\">Buttons</a><a href=\"/sessions\">Sessions</a><a href=\"/profiles\">Profiles</a>\
+const NAV: &str = "<nav><a class=\"finder\" href=\"#find\" role=\"button\">Find <kbd>Ctrl K</kbd></a><a href=\"/\">Blocks</a><a href=\"/buttons\">Buttons</a><a href=\"/sessions\">Sessions</a><a href=\"/profiles\">Profiles</a>\
 <form method=\"post\" action=\"/logout\"><button>Sign out</button></form></nav>";
 
 const FLASH: &str = "<div id=\"flash\" class=\"flash\" role=\"alert\" hidden><pre></pre><button type=\"button\">Close</button></div>";

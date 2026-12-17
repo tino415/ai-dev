@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
+use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, DispatchKeyEventType};
 use chromiumoxide::cdp::browser_protocol::web_authn::{
     AddVirtualAuthenticatorParams, AuthenticatorProtocol, AuthenticatorTransport, EnableParams,
     VirtualAuthenticatorOptions,
@@ -235,6 +236,30 @@ impl Ui {
             .await
             .unwrap()
             .type_str(text)
+            .await
+            .unwrap();
+    }
+
+    async fn press_ctrl_k(&self) {
+        for kind in [DispatchKeyEventType::KeyDown, DispatchKeyEventType::KeyUp] {
+            let key = DispatchKeyEventParams::builder()
+                .r#type(kind)
+                .modifiers(2)
+                .key("k")
+                .code("KeyK")
+                .windows_virtual_key_code(75)
+                .build()
+                .unwrap();
+            self.page.execute(key).await.unwrap();
+        }
+    }
+
+    async fn press(&self, selector: &str, key: &str) {
+        self.page
+            .find_element(selector)
+            .await
+            .unwrap()
+            .press_key(key)
             .await
             .unwrap();
     }
@@ -1520,4 +1545,129 @@ async fn screenshots_of_blocks_and_detail() {
     ui.screenshot(&server, "blocks").await;
     ui.open(&server.url("/new")).await;
     ui.screenshot(&server, "new").await;
+}
+
+async fn blocks_and_a_button_to_find(ui: &Ui, server: &Server, agent: &Agent) -> String {
+    create_bash_session(ui, server, "sh").await;
+    let folder = server.dir.path().join("sessions/sh/links");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("t3-pairing-link"),
+        "# Prints the pairing link\necho link\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("hello"), "# Says hello\necho hello\n").unwrap();
+    agent
+        .propose("app-log-tail", "tail -n 5 /dev/null", "to see the log")
+        .await;
+    let pin_status = agent
+        .propose("pin-status", "git --version", "to see the pin")
+        .await;
+    agent.propose("pods", "echo pods", "to list pods").await;
+    pin_status
+}
+
+async fn open_the_finder_with_ctrl_k_and_type(ui: &Ui, server: &Server, typed: &str) {
+    ui.open(&server.url("/")).await;
+    ui.press_ctrl_k().await;
+    ui.wait_until(
+        "the finder has its rows and its field focused",
+        "document.activeElement === document.querySelector('#finder input') \
+         && document.querySelectorAll('#finder a.r').length > 0",
+    )
+    .await;
+    ui.type_into("#finder input", typed).await;
+}
+
+#[tokio::test]
+async fn ctrl_k_opens_the_finder_and_enter_opens_the_block_whose_name_starts_with_the_letters() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    let pin_status = blocks_and_a_button_to_find(&ui, &server, &agent).await;
+
+    open_the_finder_with_ctrl_k_and_type(&ui, &server, "pi").await;
+    ui.wait_until(
+        "three names match pi",
+        "document.querySelectorAll('#finder a.r').length === 3",
+    )
+    .await;
+    let rows: Vec<String> = ui
+        .eval("[...document.querySelectorAll('#finder a.r')].map((row) => row.innerHTML)")
+        .await;
+    assert_eq!(
+        rows,
+        [
+            "<b><mark>pi</mark>n-status</b><span class=\"to\">→ sh</span><span class=\"kindof\">block</span>",
+            "<b>a<mark>p</mark>p-log-ta<mark>i</mark>l</b><span class=\"to\">→ sh</span><span class=\"kindof\">block</span>",
+            "<b>t3-<mark>p</mark>a<mark>i</mark>ring-link</b><span class=\"to\">→ sh</span><span class=\"kindof\">button</span>",
+        ]
+    );
+    ui.press("#finder input", "Enter").await;
+    ui.wait_until(
+        "the pin-status block page opened",
+        &format!("location.pathname === '/b/{pin_status}' && !document.querySelector('#finder')"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn find_says_so_when_no_name_matches() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+
+    open_the_finder_with_ctrl_k_and_type(&ui, &server, "zz").await;
+    ui.wait_until(
+        "the finder says nothing matched",
+        "document.querySelector('#finder .none')?.innerText === 'No block or button is named like \"zz\".'",
+    )
+    .await;
+    ui.press("#finder input", "Escape").await;
+    ui.wait_until("the finder closed", "!document.querySelector('#finder')")
+        .await;
+}
+
+#[tokio::test]
+async fn find_in_the_nav_picks_a_button_and_lands_on_its_place_on_buttons() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    ui.open(&server.url("/sessions")).await;
+
+    ui.click("header nav a.finder").await;
+    ui.click("#finder a.r[href='/buttons#button-sh~links~hello']")
+        .await;
+    ui.wait_until(
+        "the hello button is the target on Buttons",
+        "location.pathname === '/buttons' && document.querySelector('article:target')?.id === 'button-sh~links~hello'",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn screenshots_of_finder() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+
+    open_the_finder_with_ctrl_k_and_type(&ui, &server, "pi").await;
+    ui.wait_until(
+        "three names match pi",
+        "document.querySelectorAll('#finder a.r').length === 3",
+    )
+    .await;
+    ui.screenshot(&server, "finder").await;
 }
