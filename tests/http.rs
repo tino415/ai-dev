@@ -1316,6 +1316,9 @@ async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
     let script = s._dir.path().join("sessions/sh/tools/check");
     let source = std::fs::read_to_string(&script).unwrap();
     std::fs::remove_file(script).unwrap();
+    let page = s.get_page(BUTTON).await;
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains(&input));
     for (secret, next) in [
         ("synthetic-first", "two:"),
         ("synthetic-second", "finished"),

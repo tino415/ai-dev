@@ -202,11 +202,10 @@ fn close_rows(html: &mut String, rows: &mut String) {
     }
 }
 
-pub async fn render_page(core: &Core, button: &Button) -> String {
+pub async fn render_page(core: &Core, session: &str, card: &str) -> String {
     format!(
-        r#"<p><a href="/buttons">← Buttons</a></p>{}{}"#,
-        session_line(core, &button.session).await,
-        card(core, button, View::Page, false, None)
+        r#"<p><a href="/buttons">← Buttons</a></p>{}{card}"#,
+        session_line(core, session).await
     )
 }
 
@@ -220,11 +219,13 @@ pub fn unknown_page() -> String {
     r#"<p class="err">There is no such button.</p><p><a href="/buttons">← Buttons</a></p>"#.into()
 }
 
+pub const UNKNOWN_BUTTON: &str = "unknown button";
+
 pub fn find(core: &Core, session: &str, group: &str, name: &str) -> Result<Button> {
     let button = list(core)?
         .into_iter()
         .find(|b| b.session == session && b.group == group && b.name == name)
-        .ok_or("unknown button")?;
+        .ok_or(UNKNOWN_BUTTON)?;
     if let Some(error) = button.error {
         return Err(error);
     }

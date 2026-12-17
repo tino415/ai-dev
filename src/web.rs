@@ -1215,18 +1215,24 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
 }
 
 async fn button_page(State(app): State<App>, Path(path): Path<ButtonPath>) -> Response {
-    match buttons::find(&app.core, &path.session, &path.group, &path.name) {
-        Ok(button) => Html(page(
-            &button.name,
-            &buttons::render_page(&app.core, &button).await,
-        ))
-        .into_response(),
-        Err(_) => (
+    let core = &app.core;
+    let unknown = matches!(
+        buttons::find(core, &path.session, &path.group, &path.name),
+        Err(reason) if reason == buttons::UNKNOWN_BUTTON
+    );
+    if unknown && path.run(core).is_none() {
+        return (
             StatusCode::NOT_FOUND,
             Html(page("Buttons", &buttons::unknown_page())),
         )
-            .into_response(),
+            .into_response();
     }
+    let card = path.card_alone(core, View::Page, false, None);
+    Html(page(
+        &path.name,
+        &buttons::render_page(core, &path.session, &card).await,
+    ))
+    .into_response()
 }
 
 #[derive(Deserialize)]

@@ -158,6 +158,7 @@
       if (box) placeLastRun(box);
     }
   });
+  document.addEventListener('htmx:afterSettle', () => lastRunPlaces.clear());
 
   document.addEventListener('click', (event) => {
     const summary = event.target.closest('details.part > summary');
