@@ -54,7 +54,7 @@ pub async fn detail(core: &Core, block: &Block, session: Option<&str>, version: 
 pub async fn session_line(core: &Core, block: &Block) -> String {
     let name = esc(&block.session);
     let live = live("session-line", "session-line", core.changes_so_far());
-    let Some(def) = core.session(&block.session) else {
+    let Some(session) = core.session(&block.session) else {
         return format!(r#"<div {live} class="sline">{name} · session deleted</div>"#);
     };
     let running = core.is_running(&block.session).await;
@@ -68,7 +68,7 @@ pub async fn session_line(core: &Core, block: &Block) -> String {
     };
     format!(
         r#"<div {live} class="sline">{name} {status} · {}{link}</div>"#,
-        policy_text(&def)
+        policy_text(&session.settings)
     )
 }
 

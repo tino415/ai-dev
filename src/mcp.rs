@@ -81,13 +81,14 @@ impl Mcp {
             .sessions()
             .await
             .into_iter()
-            .map(|(def, running)| {
+            .filter(|listed| listed.folder.is_some())
+            .map(|listed| {
                 json!({
-                    "name": def.name,
-                    "running": running,
-                    "run_policy": def.run_policy,
-                    "read_policy": def.read_policy,
-                    "idle_timeout_secs": def.idle_timeout_secs,
+                    "name": listed.name,
+                    "running": listed.running,
+                    "run_policy": listed.settings.run_policy,
+                    "read_policy": listed.settings.read_policy,
+                    "idle_timeout_secs": listed.settings.idle_timeout_secs,
                 })
             })
             .collect();

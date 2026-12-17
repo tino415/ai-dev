@@ -1,5 +1,4 @@
 use crate::html::{Keyboard, document, esc};
-use crate::model::SessionDef;
 
 pub const XTERM: &str = include_str!("static/xterm-6.0.0.js");
 pub const XTERM_STYLE: &str = include_str!("static/xterm-6.0.0.css");
@@ -38,8 +37,8 @@ const KEYS: [(&str, &str); 14] = [
     ("pgup", "PgUp"),
 ];
 
-pub fn page(def: &SessionDef, running: bool) -> String {
-    let name = esc(&def.name);
+pub fn page(session: &str, running: bool) -> String {
+    let name = esc(session);
     let (state, connection, dot) = if running {
         ("connecting", "connecting…", "dot")
     } else {
@@ -57,7 +56,7 @@ pub fn page(def: &SessionDef, running: bool) -> String {
         })
         .collect();
     document(
-        &def.name,
+        session,
         Keyboard::ShrinksThePage,
         &format!(
             "<link rel=\"stylesheet\" href=\"/static/xterm-6.0.0.css\"><style>{STYLE}</style>\

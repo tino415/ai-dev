@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 
 use crate::model::*;
+use crate::sessions::{self, Folder};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
 
@@ -30,6 +31,8 @@ const PROMPT_SETTLE: Duration = Duration::from_millis(500);
 const STOPPED_WHILE_IT_RAN: &str = "ai-dev stopped while it ran";
 const ONE_OFF_FILE: &str = "one-off.json";
 const BUTTON_FILE: &str = "buttons.json";
+const SESSIONS_DIR: &str = "sessions";
+const UNKNOWN_SESSION: &str = "unknown session";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -136,12 +139,23 @@ pub fn hash_token(token: &str) -> String {
 
 impl Core {
     pub fn open(dir: &Path, origin: &str, tmux_socket: &str) -> Result<Arc<Core>> {
-        create_private_dir(&dir.join("buttons"))?;
-        let persisted: Persisted = read_json(&dir.join("state.json"))?;
+        create_private_dir(&dir.join(SESSIONS_DIR))?;
+        let mut persisted: Persisted = read_json(&dir.join("state.json"))?;
+        let settings_changed =
+            settings_kept_for_the_folders(&mut persisted, &dir.join(SESSIONS_DIR));
+        if settings_changed {
+            write_json(&dir.join("state.json"), &persisted)?;
+        }
         let vars: Variables = read_json(&dir.join("variables.json"))?;
         let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
         let mut blocks = one_offs_after_a_restart(one_off);
-        blocks.extend(one_offs_after_a_restart(read_json(&dir.join(BUTTON_FILE))?));
+        let button_runs: Vec<Block> = read_json(&dir.join(BUTTON_FILE))?;
+        blocks.extend(one_offs_after_a_restart(
+            button_runs
+                .into_iter()
+                .filter(|b| b.group.is_some())
+                .collect(),
+        ));
         let core = Core {
             dir: dir.to_path_buf(),
             origin: origin.trim_end_matches('/').to_string(),
@@ -196,48 +210,105 @@ impl Core {
 
     // sessions
 
-    pub fn session_defs(&self) -> Vec<SessionDef> {
-        self.state().persisted.sessions.clone()
+    fn sessions_dir(&self) -> PathBuf {
+        self.dir.join(SESSIONS_DIR)
     }
 
-    pub async fn sessions(&self) -> Vec<(SessionDef, bool)> {
+    pub fn session_folders(&self) -> Vec<Folder> {
+        sessions::list(&self.sessions_dir())
+    }
+
+    pub fn session_defs(&self) -> Vec<SessionDef> {
+        self.session_folders()
+            .into_iter()
+            .filter_map(|folder| folder.session().cloned())
+            .collect()
+    }
+
+    pub async fn sessions(&self) -> Vec<ListedSession> {
+        let folders = self.session_folders();
+        let mut gone: Vec<String> = self
+            .state()
+            .last_activity
+            .keys()
+            .filter(|name| !folders.iter().any(|folder| &folder.name == *name))
+            .cloned()
+            .collect();
+        gone.sort();
         let mut listed = Vec::new();
-        for def in self.session_defs() {
-            let running = self.is_running(&def.name).await;
-            listed.push((def, running));
+        for folder in folders {
+            listed.push(ListedSession {
+                name: folder.name.clone(),
+                running: self.is_running(&folder.name).await,
+                settings: self.settings_of(&folder.name),
+                folder: Some(folder),
+            });
+        }
+        for name in gone {
+            if self.is_running(&name).await {
+                listed.push(ListedSession {
+                    settings: self.settings_of(&name),
+                    name,
+                    running: true,
+                    folder: None,
+                });
+            }
         }
         listed
     }
 
-    pub fn session(&self, name: &str) -> Option<SessionDef> {
-        self.state()
-            .persisted
-            .sessions
-            .iter()
-            .find(|s| s.name == name)
-            .cloned()
+    pub fn session(&self, name: &str) -> Option<Session> {
+        self.startable_session(name).ok()
     }
 
-    pub fn save_session(&self, def: SessionDef) -> Result<()> {
-        if !valid_name(&def.name) {
-            return Err("names use a-z, 0-9, - and _".into());
+    fn startable_session(&self, name: &str) -> Result<Session> {
+        let root = self.sessions_dir();
+        match sessions::read(&root, name) {
+            Ok(def) => Ok(Session {
+                def,
+                settings: self.settings_of(name),
+            }),
+            Err(reason) if sessions::folder_of(&root, name).is_some() => {
+                Err(format!("session {name} cannot start: {reason}"))
+            }
+            Err(_) => Err(UNKNOWN_SESSION.into()),
         }
+    }
+
+    fn settings_of(&self, name: &str) -> SessionSettings {
+        self.state()
+            .persisted
+            .settings
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn create_session(&self, session: Session) -> Result<()> {
+        check_session_name(&session.def.name)?;
+        sessions::create(&self.sessions_dir(), &session.def)?;
+        self.save_settings(&session.def.name, session.settings)
+    }
+
+    pub fn save_session(&self, session: Session) -> Result<()> {
+        check_session_name(&session.def.name)?;
+        let root = self.sessions_dir();
+        match sessions::folder_of(&root, &session.def.name) {
+            Some(_) => sessions::write_changed(&root, &session.def)?,
+            None => sessions::create(&root, &session.def)?,
+        }
+        self.save_settings(&session.def.name, session.settings)
+    }
+
+    fn save_settings(&self, name: &str, settings: SessionSettings) -> Result<()> {
         let mut state = self.state();
         let blocks_whose_buttons_follow_the_policy: Vec<(Home, String)> = state
             .blocks
             .iter()
-            .filter(|b| b.session == def.name && b.proposed_by_agent() && !b.state.is_dropped())
+            .filter(|b| b.session == name && b.proposed_by_agent() && !b.state.is_dropped())
             .map(|b| (b.home.clone(), b.id.clone()))
             .collect();
-        match state
-            .persisted
-            .sessions
-            .iter_mut()
-            .find(|s| s.name == def.name)
-        {
-            Some(existing) => *existing = def,
-            None => state.persisted.sessions.push(def),
-        }
+        state.persisted.settings.insert(name.to_string(), settings);
         self.save_state(&state)?;
         drop(state);
         self.notify(Change::Sessions);
@@ -249,9 +320,18 @@ impl Core {
 
     pub async fn delete_session(&self, name: &str) -> Result<()> {
         self.stop_session(name).await;
+        let root = self.sessions_dir();
+        if sessions::folder_of(&root, name).is_some() {
+            sessions::remove(&root, name)?;
+        }
         let mut state = self.state();
-        state.persisted.sessions.retain(|s| s.name != name);
+        state.persisted.settings.remove(name);
+        state
+            .blocks
+            .retain(|b| !(b.home == Home::Button && b.session == name));
         self.save_state(&state)?;
+        drop(state);
+        self.save_runs(&Home::Button);
         self.notify(Change::Sessions);
         Ok(())
     }
@@ -261,7 +341,7 @@ impl Core {
     }
 
     pub async fn start_session(&self, name: &str) -> Result<()> {
-        let def = self.session(name).ok_or("unknown session")?;
+        let session = self.startable_session(name)?;
         let lock = self.session_lock(name);
         let _guard = lock.lock().await;
         if self.is_running(name).await {
@@ -270,8 +350,8 @@ impl Core {
         }
         self.tmux.start(name).await?;
         self.touch(name);
-        let set = vars::effective(&self.state().vars, def.profile.as_deref());
-        let started = match self.run_start_sequence(&def, &set).await {
+        let set = vars::effective(&self.state().vars, session.settings.profile.as_deref());
+        let started = match self.run_start_sequence(&session, &set).await {
             Ok(()) => self.outlive_start(name).await,
             failed => failed,
         };
@@ -287,13 +367,14 @@ impl Core {
         Ok(())
     }
 
-    async fn run_start_sequence(&self, def: &SessionDef, set: &VariableSet) -> Result<()> {
+    async fn run_start_sequence(&self, session: &Session, set: &VariableSet) -> Result<()> {
+        let def = &session.def;
         if !def.start_command.trim().is_empty() {
             let command = vars::render(&def.start_command, set)?;
             self.tmux.type_lines(&def.name, &command).await?;
         }
         for setup in &def.setup_commands {
-            self.run_text(None, def, Typing::LineByLine, set, setup)
+            self.run_text(None, session, Typing::LineByLine, set, setup)
                 .await
                 .map_err(|error| format!("setup failed: {error}"))?;
         }
@@ -333,9 +414,9 @@ impl Core {
     }
 
     pub async fn restore_detached_sizes(&self) {
-        for def in self.session_defs() {
-            if self.is_running(&def.name).await {
-                self.tmux.restore_size(&def.name).await;
+        for name in sessions::folder_names(&self.sessions_dir()) {
+            if self.is_running(&name).await {
+                self.tmux.restore_size(&name).await;
             }
         }
     }
@@ -350,27 +431,32 @@ impl Core {
 
     pub async fn reap_idle_sessions(&self) {
         let now = Instant::now();
-        for def in self.session_defs() {
-            let lock = self.session_lock(&def.name);
+        let mut names: BTreeSet<String> = sessions::folder_names(&self.sessions_dir())
+            .into_iter()
+            .collect();
+        names.extend(self.state().last_activity.keys().cloned());
+        for name in names {
+            let lock = self.session_lock(&name);
             let Ok(_busy_starting_or_running) = lock.try_lock() else {
                 continue;
             };
-            if !self.tmux.is_alive(&def.name).await {
-                let was_running = self.state().last_activity.remove(&def.name).is_some();
+            if !self.tmux.is_alive(&name).await {
+                let was_running = self.state().last_activity.remove(&name).is_some();
                 if was_running {
-                    self.stop_session(&def.name).await;
+                    self.stop_session(&name).await;
                 }
                 continue;
             }
             let last = *self
                 .state()
                 .last_activity
-                .entry(def.name.clone())
+                .entry(name.clone())
                 .or_insert(now);
-            if self.tmux.has_attached_client(&def.name).await {
-                self.touch(&def.name);
-            } else if now.duration_since(last) >= Duration::from_secs(def.idle_timeout_secs) {
-                self.stop_session(&def.name).await;
+            let idle_timeout = Duration::from_secs(self.settings_of(&name).idle_timeout_secs);
+            if self.tmux.has_attached_client(&name).await {
+                self.touch(&name);
+            } else if now.duration_since(last) >= idle_timeout {
+                self.stop_session(&name).await;
             }
         }
     }
@@ -380,8 +466,11 @@ impl Core {
     }
 
     pub fn session_variables(&self, session: &str) -> Result<VariableSet> {
-        let def = self.session(session).ok_or("unknown session")?;
-        Ok(vars::effective(&self.state().vars, def.profile.as_deref()))
+        let session = self.session(session).ok_or(UNKNOWN_SESSION)?;
+        Ok(vars::effective(
+            &self.state().vars,
+            session.settings.profile.as_deref(),
+        ))
     }
     pub fn create_profile(&self, name: &str) -> Result<()> {
         if !valid_name(name) {
@@ -457,9 +546,7 @@ impl Core {
                     BlockState::Rejected | BlockState::Deleted => true,
                     BlockState::Finished | BlockState::Failed => {
                         block.read != ReadDecision::Undecided
-                            || state.persisted.sessions.iter().any(|session| {
-                                session.name == block.session && session.read_policy == Policy::Auto
-                            })
+                            || read_policy_of(&state, &block.session) == Policy::Auto
                     }
                     _ => false,
                 };
@@ -498,8 +585,12 @@ impl Core {
         explanation: &Explanation,
     ) -> Result<Block> {
         check_agent_name(agent)?;
-        if self.session(session).is_none() {
-            return Err("unknown session; pick one from list_sessions".into());
+        match self.startable_session(session) {
+            Err(error) if error == UNKNOWN_SESSION => {
+                return Err("unknown session; pick one from list_sessions".into());
+            }
+            Err(cannot_start) => return Err(cannot_start),
+            Ok(_) => {}
         }
         let labels = agent_labels(explanation)?;
         self.insert_block(Home::OneOff, session, code, agent, labels)
@@ -513,14 +604,8 @@ impl Core {
         author: &str,
         labels: Labels,
     ) -> Result<Block> {
+        let policy = self.startable_session(session)?.settings.run_policy;
         let mut state = self.state();
-        let policy = state
-            .persisted
-            .sessions
-            .iter()
-            .find(|s| s.name == session)
-            .map(|s| s.run_policy)
-            .ok_or("unknown session")?;
         if let Some(name) = &labels.name {
             check_block_name(name)?;
             name_free_in(&state, &home, name)?;
@@ -586,12 +671,7 @@ impl Core {
         let mut state = self.state();
         let block = agents_one_off_named(&state, name).ok_or_else(|| no_kept_one_off(name))?;
         let id = block.id.clone();
-        let policy = state
-            .persisted
-            .sessions
-            .iter()
-            .find(|s| s.name == block.session)
-            .map(|s| s.run_policy);
+        let policy = run_policy_of(&state, &block.session);
         let newer_one_offs = one_offs_newer_than(&state.blocks, &id);
         let block = block_mut(&mut state, &id)?;
         match block.state {
@@ -618,7 +698,7 @@ impl Core {
         block.hidden_input_sent = false;
         let note = block.note.clone();
         move_to_the_top(&mut state, &id);
-        if policy == Some(Policy::Auto) {
+        if policy == Policy::Auto {
             self.queue_run(state, &id, None, note, false)?;
         } else {
             drop(state);
@@ -859,19 +939,20 @@ impl Core {
 
     async fn execute_block(&self, id: &str) {
         let Some(block) = self.block(id) else { return };
-        let Some(def) = self.session(&block.session) else {
+        let Some(session) = self.session(&block.session) else {
             return self.finish_block(
                 &block,
                 Err("session was deleted".into()),
                 &VariableSet::new(),
             );
         };
+        let def = &session.def;
         if !self.is_running(&def.name).await {
             self.set_block_state(id, BlockState::Pending);
             let _ = self.set_session_stopped(id, true);
             return;
         }
-        let set = vars::effective(&self.state().vars, def.profile.as_deref());
+        let set = vars::effective(&self.state().vars, session.settings.profile.as_deref());
         let lock = self.session_lock(&def.name);
         let _guard = lock.lock().await;
         if !self.start_running(id) {
@@ -882,7 +963,7 @@ impl Core {
             false => Typing::LineByLine,
         };
         let result = self
-            .run_text(Some(id), &def, typing, &set, &block.code)
+            .run_text(Some(id), &session, typing, &set, &block.code)
             .await;
         self.state().running.remove(id);
         self.finish_block(&block, result, &set);
@@ -1057,12 +1138,7 @@ impl Core {
     fn finish_block(&self, ran: &Block, result: Result<String>, set: &VariableSet) {
         let id = ran.id.as_str();
         let mut state = self.state();
-        let read_policy = state
-            .persisted
-            .sessions
-            .iter()
-            .find(|s| s.name == ran.session)
-            .map(|s| s.read_policy);
+        let read_policy = read_policy_of(&state, &ran.session);
         let Ok(block) = block_mut(&mut state, id) else {
             return;
         };
@@ -1085,7 +1161,7 @@ impl Core {
             }
         }
         let released_by_a_click = std::mem::take(&mut block.release_when_done);
-        let released_by_policy = read_policy == Some(Policy::Auto);
+        let released_by_policy = read_policy == Policy::Auto;
         if (released_by_policy || released_by_a_click) && block.proposed_by_agent() {
             block.read = ReadDecision::Released;
         }
@@ -1120,17 +1196,18 @@ impl Core {
     async fn run_text(
         &self,
         block_id: Option<&str>,
-        def: &SessionDef,
+        session: &Session,
         typing: Typing,
         set: &VariableSet,
         code: &str,
     ) -> Result<String> {
+        let def = &session.def;
         if !self.is_running(&def.name).await {
             return Err(format!("session {} is not running", def.name));
         }
         let rendered = vars::render(code, set)?;
         let marker = Marker::new();
-        let typed = marker.command(&def.marker_template);
+        let typed = marker.command(def.marker_template());
         let offset = self.tmux.log_len(&def.name);
         if let Some(id) = block_id {
             self.state().running.insert(
@@ -1156,7 +1233,8 @@ impl Core {
             }
         }
         self.touch(&def.name);
-        let deadline = def
+        let deadline = session
+            .settings
             .block_timeout_secs
             .and_then(|secs| Some((secs, Instant::now().checked_add(Duration::from_secs(secs))?)));
         let mut next_liveness_check = Instant::now() + LIVENESS_CHECK;
@@ -1692,18 +1770,23 @@ mod tests {
 }
 
 impl Core {
-    pub fn button_run(&self, session: &str, name: &str) -> Option<Block> {
+    pub fn button_run(&self, session: &str, group: &str, name: &str) -> Option<Block> {
         self.state()
             .blocks
             .iter()
-            .find(|b| b.is_button(session, name))
+            .find(|b| b.is_button(session, group, name))
             .cloned()
     }
 
-    pub async fn run_button(self: &Arc<Self>, session: &str, name: &str) -> Result<String> {
+    pub async fn run_button(
+        self: &Arc<Self>,
+        session: &str,
+        group: &str,
+        name: &str,
+    ) -> Result<String> {
         let button = crate::buttons::list(self)?
             .into_iter()
-            .find(|b| b.session == session && b.name == name)
+            .find(|b| b.session == session && b.group == group && b.name == name)
             .ok_or("unknown button")?;
         if let Some(reason) = button.error {
             return Err(reason);
@@ -1713,15 +1796,16 @@ impl Core {
         }
         let mut block = Block::new(Home::Button, session, &button.script, HUMAN);
         block.name = Some(name.into());
+        block.group = Some(group.into());
         let id = block.id.clone();
         let mut state = self.state();
         if state.blocks.iter().any(|b| {
-            b.is_button(session, name)
+            b.is_button(session, group, name)
                 && matches!(b.state, BlockState::Running | BlockState::Queued)
         }) {
             return Err("button already running".into());
         }
-        state.blocks.retain(|b| !b.is_button(session, name));
+        state.blocks.retain(|b| !b.is_button(session, group, name));
         state.blocks.push(block);
         self.queue_run(state, &id, None, None, false)?;
         Ok(id)
@@ -1745,4 +1829,47 @@ fn read_timeout(seconds: u64) -> Duration {
 #[test]
 fn a_read_waits_at_most_four_minutes() {
     assert_eq!(read_timeout(u64::MAX), Duration::from_secs(240));
+}
+
+fn run_policy_of(state: &State, session: &str) -> Policy {
+    state
+        .persisted
+        .settings
+        .get(session)
+        .map_or(Policy::Ask, |settings| settings.run_policy)
+}
+
+fn read_policy_of(state: &State, session: &str) -> Policy {
+    state
+        .persisted
+        .settings
+        .get(session)
+        .map_or(Policy::Ask, |settings| settings.read_policy)
+}
+
+fn check_session_name(name: &str) -> Result<()> {
+    if valid_name(name) {
+        Ok(())
+    } else {
+        Err("names use a-z, 0-9, - and _".into())
+    }
+}
+
+fn settings_kept_for_the_folders(persisted: &mut Persisted, sessions_dir: &Path) -> bool {
+    let before = persisted.settings.clone();
+    let old_sessions = std::mem::take(&mut persisted.sessions);
+    let had_old_sessions = !old_sessions.is_empty();
+    for old in old_sessions {
+        persisted.settings.entry(old.name).or_insert(old.settings);
+    }
+    let folders = sessions::folder_names(sessions_dir);
+    persisted.settings.retain(|name, _| folders.contains(name));
+    had_old_sessions || persisted.settings != before
+}
+
+pub struct ListedSession {
+    pub name: String,
+    pub folder: Option<Folder>,
+    pub settings: SessionSettings,
+    pub running: bool,
 }

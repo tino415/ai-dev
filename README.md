@@ -31,10 +31,28 @@ New sessions run your login shell with `-l`, so tools and their auth plugins res
 The NixOS module (`services.ai-dev`) writes a random agent token once under `/var/lib/ai-dev` and installs a
 0400 copy for `user` and for `agentUser` (default `llm`); the user unit reads its own copy.
 
+## Sessions
+
+A saved session is the folder `$AI_DEV_HOME/sessions/<name>/`, read again each time it is listed or started:
+
+- `type` holds `bash`, `iex`, `psql` or `mysql`
+- `start` holds the start command; missing or empty, the session runs your login shell
+- `setup` holds one setup command per line, typed after the start command
+
+Create on the Sessions page writes the three files, Save writes `start` and `setup` when their text changed, and
+Delete removes the folder with its buttons. Make `sessions/` a link into a Git checkout to keep sessions there; a
+folder added by Git shows up on the next page load. A change to the files reaches a running session at its next
+start. A folder with no `type`, another word in it, a name outside a-z, 0-9, `-` and `_`, or a file ai-dev cannot
+read is listed with its reason and can only be deleted.
+
+Run and read policies, idle minutes, block seconds and the profile are never in the folder: ai-dev keeps them in
+`state.json` by session name. A new folder asks to run and to read until you change it on the Sessions page, so a
+merged folder never runs blocks on its own. At start ai-dev drops the settings of a name with no folder.
+
 ## Agents
 
 Connect to `/mcp` with the agent bearer token. Use `list_sessions()` to choose a saved session, then
-`list_variables(session)` to check its profile. Create sessions on Sessions.
+`list_variables(session)` to check its profile. A session whose folder cannot start refuses blocks with its reason.
 
 `propose_block(agent, session, code, name, description, why)` returns a link to share with the owner.
 `agent` is a label. Any caller with the token can ask about agent blocks by name.
@@ -130,15 +148,19 @@ the passkey login and refuses a page from any origin but `AI_DEV_ORIGIN`.
 
 ## Buttons
 
-Put a text file in `$AI_DEV_HOME/buttons/<session>/`. For example, `buttons/sh/hello.sh` could contain
+A button is a text file in a group folder of its session, `$AI_DEV_HOME/sessions/<session>/<group>/`. For
+example, `sessions/sh/greetings/hello.sh` could contain
 
 ```sh
 # Says hello
 echo hello
 ```
 
+Buttons shows a heading per session and a subheading per group, both in name order. Groups are one level
+deep: a file beside `type`, `start` and `setup`, or a folder inside a group, is listed with its reason and no Run.
 Open Buttons with the session running. Run reads the file again and types it into that session
 with its profile variables filled in. The file needs no executable bit. Edit the file to change
-the script. The name before the first dot must be a unique block name in that folder.
+the script. The name before the first dot must be a unique block name in its group; the same name in two
+groups is two buttons.
 Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)
 and take no space in the list of 100 blocks.

@@ -601,7 +601,7 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
     assert_eq!(
         ui.text(".session:has(form[action=\"/sessions/sh2/settings\"]) .kind")
             .await,
-        "preset psql"
+        "psql"
     );
 }
 
@@ -656,6 +656,10 @@ async fn screenshots_of_sessions() {
     )
     .await;
 
+    let k8s = server.dir.path().join("sessions/k8s");
+    std::fs::create_dir_all(&k8s).unwrap();
+    std::fs::write(k8s.join("type"), "zsh\n").unwrap();
+    ui.open(&server.url("/sessions")).await;
     ui.screenshot(&server, "sessions").await;
 
     ui.click("form[method=get]:has(input[value=prod-iex]) button")
@@ -1395,19 +1399,29 @@ async fn screenshots_of_buttons() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (server, ui) = signed_in().await;
     create_bash_session(&ui, &server, "sh").await;
-    let folder = server.dir.path().join("buttons/sh");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("hello"), "# Says hello\necho hello\n").unwrap();
-    std::fs::write(folder.join("disk.sh"), "# Show free disk space\ndf -h .\n").unwrap();
+    let sessions = server.dir.path().join("sessions/sh");
+    for group in ["greetings", "system"] {
+        std::fs::create_dir_all(sessions.join(group)).unwrap();
+    }
+    std::fs::write(
+        sessions.join("greetings/hello"),
+        "# Says hello\necho hello\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sessions.join("system/disk.sh"),
+        "# Show free disk space\ndf -h .\n",
+    )
+    .unwrap();
     ui.open(&server.url("/buttons")).await;
-    ui.click("form[action='/buttons/sh/hello/run'] button")
+    ui.click("form[action='/buttons/sh/greetings/hello/run'] button")
         .await;
     ui.wait_until(
         "button output",
         "document.querySelector('pre.out')?.textContent === 'hello'",
     )
     .await;
-    ui.click("[id='button-sh~hello'] summary").await;
+    ui.click("[id='button-sh~greetings~hello'] summary").await;
     ui.screenshot(&server, "buttons").await;
 }
 
