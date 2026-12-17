@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::core::{Core, Result, valid_name};
+use crate::highlight::{Language, code_html};
 use crate::html::esc;
 use crate::model::{Block, BlockState};
 use crate::sessions::{self, Contents, SETUP, START, TYPE};
@@ -142,6 +143,12 @@ pub fn render(core: &Core) -> Result<String> {
             ..
         } = &button;
         let run = core.button_run(session, group, name);
+        let language = core
+            .session(session)
+            .map(|session| Language::of(session.def.preset));
+        let script_label = language
+            .map(|language| format!(" <span class=\"lang\">· {}</span>", language.label()))
+            .unwrap_or_default();
         let busy = run
             .as_ref()
             .is_some_and(|b| matches!(b.state, BlockState::Queued | BlockState::Running));
@@ -155,7 +162,7 @@ pub fn render(core: &Core) -> Result<String> {
                 r#"<form method="post" action="/buttons/{session}/{group}/{name}/run"><button class="primary" data-working="Running…">Run</button></form>"#
             )
         };
-        write!(html,r#"<article class="panel" id="{id}"><div class="row"><strong>{name}</strong>{action}</div><p>{}</p><details><summary>Script</summary><pre>{}</pre></details>{}</article>"#,esc(&button.description),esc(&button.script),output(run)).unwrap();
+        write!(html,r#"<article class="panel" id="{id}"><div class="row"><strong>{name}</strong>{action}</div><p>{}</p><details><summary>Script{script_label}</summary><pre>{}</pre></details>{}</article>"#,esc(&button.description),code_html(language, &button.script),output(run)).unwrap();
     }
     if html.is_empty() {
         html.push_str(

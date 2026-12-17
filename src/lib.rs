@@ -3,6 +3,7 @@ pub mod block_view;
 pub mod blocks;
 pub mod buttons;
 pub mod core;
+pub mod highlight;
 pub mod html;
 pub mod mcp;
 pub mod model;

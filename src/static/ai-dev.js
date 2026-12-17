@@ -143,6 +143,18 @@
   });
 
   document.addEventListener('click', (event) => {
+    const edit = event.target.closest('.block a.edit');
+    if (!edit) return;
+    event.preventDefault();
+    const block = edit.closest('.block');
+    block.querySelector('pre.script').hidden = true;
+    const field = block.querySelector('textarea[name=code]');
+    field.hidden = false;
+    field.focus();
+    edit.replaceWith('· editing');
+  });
+
+  document.addEventListener('click', (event) => {
     if (!event.target.matches('#flash button')) return;
     event.target.closest('#flash').hidden = true;
     later();
