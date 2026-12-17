@@ -1,4 +1,5 @@
 use crate::core::Core;
+use crate::highlight::{Language, code_html};
 use crate::html::esc;
 use crate::model::*;
 
@@ -65,6 +66,9 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     }
     let by_agent = block.proposed_by_agent();
     let reads_wait_for_a_click = reads_wait_for_a_click(core, block);
+    let language = core
+        .session(&block.session)
+        .map(|session| Language::of(session.def.preset));
     let (badge, state) = state_badge(block);
     let name = block
         .name
@@ -109,7 +113,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
             "me".to_string()
         },
         session = esc(&block.session),
-        body = code_and_actions(block, reads_wait_for_a_click),
+        body = code_and_actions(block, reads_wait_for_a_click, language),
         output = output_view(block),
         hold_read = hold_read_button(block, reads_wait_for_a_click),
         hidden_input = hidden_input_form(block),
@@ -165,7 +169,11 @@ fn state_word(state: BlockState) -> &'static str {
     }
 }
 
-fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
+fn code_and_actions(
+    block: &Block,
+    reads_wait_for_a_click: bool,
+    language: Option<Language>,
+) -> String {
     if matches!(block.state, BlockState::Pending | BlockState::Saved) {
         let rows = block.code.lines().count().clamp(2, 20);
         let (run_class, note) = if block.proposed_by_agent() {
@@ -185,10 +193,13 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
             String::new()
         };
         return format!(
-            "{last_run}<textarea name=\"code\" class=\"code\" rows=\"{rows}\" spellcheck=\"false\">{code}</textarea>\
+            "{last_run}<div class=\"label\">{label} <a class=\"edit\" href=\"#\" role=\"button\">Edit</a></div>\
+<pre class=\"script\">{coloured}</pre><textarea name=\"code\" class=\"code\" rows=\"{rows}\" spellcheck=\"false\" autocomplete=\"off\" hidden>{code}</textarea>\
 <div class=\"actions\"><button class=\"{run_class}\" hx-post=\"/b/{id}/run\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button>{run_and_release}\
 <button class=\"no\" hx-post=\"/b/{id}/reject\" hx-include=\"closest .block\" data-working=\"Rejecting…\">Reject</button>{note}</div>{stopped}",
             last_run = last_run_output(block),
+            label = script_label(language),
+            coloured = code_html(language, &block.code),
             code = esc(&block.code),
             id = block.id,
             stopped = session_stopped_line(block),
@@ -200,7 +211,7 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
         .map(|original| {
             format!(
                 "<div class=\"label\">the agent proposed</div><pre>{}</pre>",
-                code_html(original)
+                code_html(language, original)
             )
         })
         .unwrap_or_default();
@@ -239,10 +250,10 @@ fn code_and_actions(block: &Block, reads_wait_for_a_click: bool) -> String {
     };
     let script = fold_part(
         "script",
-        "script",
+        &script_label(language),
         &block.code,
         block.state,
-        &format!("<pre>{}</pre>{edited}", code_html(&block.code)),
+        &format!("<pre>{}</pre>{edited}", code_html(language, &block.code)),
     );
     format!("{script}{note}{rerun}")
 }
@@ -433,23 +444,11 @@ pub fn session_i_last_ran_in(blocks_oldest_first: &[Block]) -> Option<String> {
         .map(|block| block.session.clone())
 }
 
-fn code_html(code: &str) -> String {
-    let mut html = String::new();
-    let mut rest = code;
-    while let Some(start) = rest.find("{{") {
-        let Some(length) = rest[start..].find("}}") else {
-            break;
-        };
-        let end = start + length + 2;
-        html.push_str(&esc(&rest[..start]));
-        html.push_str(&format!(
-            "<span class=\"var\">{}</span>",
-            esc(&rest[start..end])
-        ));
-        rest = &rest[end..];
+fn script_label(language: Option<Language>) -> String {
+    match language {
+        Some(language) => format!("script <span class=\"lang\">· {}</span>", language.label()),
+        None => "script".to_string(),
     }
-    html.push_str(&esc(rest));
-    html
 }
 
 #[cfg(test)]
@@ -530,7 +529,7 @@ mod tests {
         let mut block = my_block(BlockState::Finished, "ls -l", Some("total 0\n"));
         block.proposed_code = Some("ls".to_string());
         block.note = Some("long listing".to_string());
-        let html = code_and_actions(&block, false);
+        let html = code_and_actions(&block, false, None);
         assert!(
             html.starts_with(
                 "<details class=\"part\" data-fold=\"script\" open><summary class=\"label\">script <span class=\"count\">· 1 line</span></summary>\
@@ -542,21 +541,43 @@ mod tests {
     }
 
     #[test]
-    fn a_long_script_of_a_failed_block_starts_folded() {
-        let block = my_block(BlockState::Failed, &lines(12), Some("boom\n"));
-        assert!(
-            code_and_actions(&block, false)
-                .starts_with("<details class=\"part\" data-fold=\"script\"><summary"),
-            "{}",
-            code_and_actions(&block, false)
+    fn a_ran_script_and_the_original_the_agent_proposed_colour_under_a_label_naming_the_language() {
+        let mut block = my_block(BlockState::Finished, "ls -l # long", Some("total 0\n"));
+        block.proposed_code = Some("ls # short".to_string());
+        assert_eq!(
+            code_and_actions(&block, false, Some(Language::Shell)),
+            "<details class=\"part\" data-fold=\"script\" open><summary class=\"label\">script <span class=\"lang\">· bash</span> <span class=\"count\">· 1 line</span></summary>\
+<pre>ls -l <span class=\"c\"># long</span></pre><div class=\"label\">the agent proposed</div><pre>ls <span class=\"c\"># short</span></pre></details>\
+<div class=\"actions\"><button hx-post=\"/b/{id}/rerun\" data-working=\"Running…\">Run again</button>\
+<button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from Blocks? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>"
+                .replace("{id}", &block.id)
         );
     }
 
     #[test]
-    fn a_proposed_block_shows_its_script_as_a_textarea_without_folds() {
-        let block = my_block(BlockState::Pending, &lines(12), None);
-        let html = code_and_actions(&block, false);
-        assert!(html.starts_with("<textarea"), "{html}");
+    fn a_long_script_of_a_failed_block_starts_folded() {
+        let block = my_block(BlockState::Failed, &lines(12), Some("boom\n"));
+        assert!(
+            code_and_actions(&block, false, None)
+                .starts_with("<details class=\"part\" data-fold=\"script\"><summary"),
+            "{}",
+            code_and_actions(&block, false, None)
+        );
+    }
+
+    #[test]
+    fn a_proposed_block_shows_its_script_coloured_with_an_edit_link_and_a_hidden_text_field_without_folds()
+     {
+        let block = my_block(BlockState::Pending, "if true; then echo {{who}}; fi", None);
+        let html = code_and_actions(&block, false, Some(Language::Shell));
+        assert!(
+            html.starts_with(
+                "<div class=\"label\">script <span class=\"lang\">· bash</span> <a class=\"edit\" href=\"#\" role=\"button\">Edit</a></div>\
+<pre class=\"script\"><span class=\"k\">if</span> true; <span class=\"k\">then</span> echo <span class=\"var\">{{who}}</span>; <span class=\"k\">fi</span></pre>\
+<textarea name=\"code\" class=\"code\" rows=\"2\" spellcheck=\"false\" autocomplete=\"off\" hidden>if true; then echo {{who}}; fi</textarea>"
+            ),
+            "{html}"
+        );
         assert!(!html.contains("<details"), "{html}");
     }
 

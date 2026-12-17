@@ -933,6 +933,7 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
     open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
+    ui.click(&format!("{block} a.edit")).await;
     ui.type_at_end(&format!("{block} textarea[name=code]"), "-edited")
         .await;
     ui.type_into(&format!("{block} input[name=note]"), "kept note")
@@ -965,6 +966,57 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
     let read = agent.call("read_block", json!({ "name": name })).await;
     assert_eq!(read["edited_by_owner_from"], "echo first", "{read}");
     assert_eq!(read["note"], "kept note", "{read}");
+    assert_never_reloaded(&ui).await;
+}
+
+#[tokio::test]
+async fn edit_on_a_proposed_block_swaps_its_coloured_script_for_a_text_field_and_the_run_uses_the_change()
+ {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    let id = agent
+        .propose("greet", "echo \"proposed\"", "to see the greeting")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    let block = format!("#b-{id}");
+    assert_eq!(
+        ui.eval::<String>(&format!(
+            "document.querySelector('{block} pre.script').innerHTML"
+        ))
+        .await,
+        "echo <span class=\"s\">\"proposed\"</span>"
+    );
+    assert!(
+        ui.eval::<bool>(&format!(
+            "document.querySelector('{block} textarea[name=code]').offsetParent === null"
+        ))
+        .await,
+        "the text field shows before Edit"
+    );
+
+    ui.click(&format!("{block} a.edit")).await;
+    ui.wait_until(
+        "the text field replaced the coloured script",
+        &format!(
+            "document.querySelector('{block} pre.script').hidden \
+             && document.activeElement === document.querySelector('{block} textarea[name=code]')"
+        ),
+    )
+    .await;
+    ui.type_at_end(&format!("{block} textarea[name=code]"), " edited")
+        .await;
+    ui.click(&format!("{block} button.primary")).await;
+    ui.wait_until(
+        "the edited script ran",
+        &format!(
+            "document.querySelector('{block} pre.out')?.innerText.trim() === 'proposed edited'"
+        ),
+    )
+    .await;
     assert_never_reloaded(&ui).await;
 }
 

@@ -71,6 +71,13 @@ hyphens or underscores. Rejecting a block frees its name. Run again moves a bloc
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
 or Run and let read to release the result as soon as the command ends.
 
+## Colours
+
+Scripts are coloured by their session's type: bash as shell, iex as Elixir, psql and mysql as SQL.
+Keywords, strings, numbers and comments each get a colour, and `{{name}}` variables keep their mark.
+A block whose session is gone stays plain, and output is never coloured. A proposed or
+saved script shows coloured; Edit swaps in a text field, and Run sends whatever the field holds.
+
 ## Folds
 
 Script and output fold separately. A finished section longer than ten lines starts folded.

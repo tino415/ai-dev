@@ -66,11 +66,19 @@ table.vars td:nth-child(3) { text-align: right; }
 .bhead input[name=name] { flex: 1; min-width: 8rem; max-width: 16rem; font-family: ui-monospace, monospace; }
 input.describe { display: block; width: calc(100% - 24px); margin: 8px 12px 0; }
 pre { margin: 8px 12px; padding: 10px; background: var(--code); border-radius: 6px; overflow-x: auto; font: 13px/1.4 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-pre .var { color: var(--agent); font-weight: 600; }
+pre .var { color: var(--agent); font-weight: 600; background: var(--agent-bg); border-radius: 3px; padding: 0 2px; }
+pre .k { color: var(--agent); }
+pre .s { color: var(--me); }
+pre .c { color: var(--muted); font-style: italic; }
+pre .n { color: var(--warn); }
+.label .lang { text-transform: none; letter-spacing: 0; }
+.label a.edit { float: right; text-transform: none; letter-spacing: 0; font-size: 12px; }
 pre.out { background: transparent; border: 1px dashed var(--line); }
 pre.out.failed { color: var(--bad); }
 textarea.code { display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px; background: var(--code); color: var(--ink); border: 1px solid transparent; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }
 textarea.code:focus { border-color: var(--agent); outline: none; }
+textarea.code[hidden] { display: none; }
+pre.script { max-height: calc(20 * 1.4em + 20px); overflow-y: auto; }
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 8px 12px 0; }
 details.part > summary { display: block; list-style: none; cursor: pointer; }
 details.part > summary::-webkit-details-marker { display: none; }
