@@ -30,14 +30,19 @@ impl Preset {
         }
     }
 
-    pub fn parse(name: &str) -> Option<Preset> {
-        match name {
-            "bash" => Some(Preset::Bash),
-            "iex" => Some(Preset::Iex),
-            "psql" => Some(Preset::Psql),
-            "mysql" => Some(Preset::Mysql),
-            _ => None,
+    pub const ALL: [Preset; 4] = [Preset::Bash, Preset::Iex, Preset::Psql, Preset::Mysql];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Bash => "bash",
+            Preset::Iex => "iex",
+            Preset::Psql => "psql",
+            Preset::Mysql => "mysql",
         }
+    }
+
+    pub fn parse(name: &str) -> Option<Preset> {
+        Preset::ALL.into_iter().find(|preset| preset.name() == name)
     }
 }
 
@@ -48,12 +53,26 @@ fn default_block_timeout() -> Option<u64> {
     Some(DEFAULT_BLOCK_TIMEOUT_SECS)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionDef {
     pub name: String,
+    pub preset: Preset,
     pub start_command: String,
     pub setup_commands: Vec<String>,
-    pub marker_template: String,
+}
+
+impl SessionDef {
+    pub fn marker_template(&self) -> &'static str {
+        self.preset.marker_template()
+    }
+
+    pub fn reads_a_block_as_one_command(&self) -> bool {
+        self.preset == Preset::Bash
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionSettings {
     pub profile: Option<String>,
     pub run_policy: Policy,
     pub read_policy: Policy,
@@ -62,13 +81,9 @@ pub struct SessionDef {
     pub block_timeout_secs: Option<u64>,
 }
 
-impl SessionDef {
-    pub fn from_preset(name: &str, preset: Preset, start_command: &str, setup: &[String]) -> Self {
-        SessionDef {
-            name: name.to_string(),
-            start_command: start_command.to_string(),
-            setup_commands: setup.to_vec(),
-            marker_template: preset.marker_template().to_string(),
+impl Default for SessionSettings {
+    fn default() -> Self {
+        SessionSettings {
             profile: None,
             run_policy: Policy::Ask,
             read_policy: Policy::Ask,
@@ -76,9 +91,25 @@ impl SessionDef {
             block_timeout_secs: default_block_timeout(),
         }
     }
+}
 
-    pub fn reads_a_block_as_one_command(&self) -> bool {
-        self.marker_template == Preset::Bash.marker_template()
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub def: SessionDef,
+    pub settings: SessionSettings,
+}
+
+impl Session {
+    pub fn from_preset(name: &str, preset: Preset, start_command: &str, setup: &[String]) -> Self {
+        Session {
+            def: SessionDef {
+                name: name.to_string(),
+                preset,
+                start_command: start_command.to_string(),
+                setup_commands: setup.to_vec(),
+            },
+            settings: SessionSettings::default(),
+        }
     }
 }
 
@@ -157,12 +188,18 @@ pub struct Block {
     pub rerun_ask: Option<RerunAsk>,
     #[serde(default)]
     pub superseded: bool,
+    #[serde(default)]
+    pub group: Option<String>,
 }
 
 impl Block {
-    pub fn is_button(&self, session: &str, name: &str) -> bool {
-        self.home == Home::Button && self.session == session && self.name.as_deref() == Some(name)
+    pub fn is_button(&self, session: &str, group: &str, name: &str) -> bool {
+        self.home == Home::Button
+            && self.session == session
+            && self.group.as_deref() == Some(group)
+            && self.name.as_deref() == Some(name)
     }
+
     pub fn new(home: Home, session: &str, code: &str, author: &str) -> Self {
         Block {
             id: short_id(),
@@ -183,6 +220,7 @@ impl Block {
             release_when_done: false,
             rerun_ask: None,
             superseded: false,
+            group: None,
         }
     }
 
@@ -228,8 +266,18 @@ pub struct Variables {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Persisted {
-    pub sessions: Vec<SessionDef>,
+    #[serde(default)]
+    pub settings: BTreeMap<String, SessionSettings>,
+    #[serde(default, skip_serializing)]
+    pub sessions: Vec<SessionKeptInTheStateFile>,
     pub passkeys: Vec<webauthn_rs::prelude::Passkey>,
+}
+
+#[derive(Deserialize)]
+pub struct SessionKeptInTheStateFile {
+    pub name: String,
+    #[serde(flatten)]
+    pub settings: SessionSettings,
 }
 
 pub fn short_id() -> String {

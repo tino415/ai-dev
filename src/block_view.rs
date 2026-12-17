@@ -10,16 +10,16 @@ pub fn live(id: &str, event: &str, version: u64) -> String {
 
 // sessions
 
-pub fn session_heading(def: &SessionDef, running: bool) -> String {
+pub fn session_heading(name: &str, kind: &str, running: bool) -> String {
     format!(
-        "<span class=\"dot{off}\"></span><b>{n}</b> <span class=\"kind\">preset {preset}</span>",
+        "<span class=\"dot{off}\"></span><b>{n}</b> <span class=\"kind\">{kind}</span>",
         off = if running { "" } else { " off" },
-        n = esc(&def.name),
-        preset = preset_name(def),
+        n = esc(name),
+        kind = esc(kind),
     )
 }
 
-pub fn attach_line(core: &Core, def: &SessionDef, running: bool) -> String {
+pub fn attach_line(core: &Core, name: &str, running: bool) -> String {
     if !running {
         return String::new();
     }
@@ -27,7 +27,7 @@ pub fn attach_line(core: &Core, def: &SessionDef, running: bool) -> String {
         "<div class=\"policy\"><code>tmux -L {socket} attach -t {n}</code> \
 <a href=\"/sessions/{n}/terminal\" target=\"_blank\" rel=\"noopener\">Terminal ↗</a></div>",
         socket = esc(core.tmux_socket()),
-        n = esc(&def.name)
+        n = esc(name)
     )
 }
 
@@ -39,20 +39,12 @@ pub fn toggle_label(running: bool) -> (&'static str, &'static str) {
     }
 }
 
-pub fn preset_name(def: &SessionDef) -> String {
-    [Preset::Bash, Preset::Iex, Preset::Psql, Preset::Mysql]
-        .into_iter()
-        .find(|preset| preset.marker_template() == def.marker_template)
-        .map(|preset| format!("{preset:?}").to_lowercase())
-        .unwrap_or_else(|| "custom".to_string())
-}
-
-pub fn policy_text(def: &SessionDef) -> String {
-    let run = match def.run_policy {
+pub fn policy_text(settings: &SessionSettings) -> String {
+    let run = match settings.run_policy {
         Policy::Ask => "ask to run",
         Policy::Auto => "auto run",
     };
-    let read = match def.read_policy {
+    let read = match settings.read_policy {
         Policy::Ask => "ask to read",
         Policy::Auto => "auto read",
     };
@@ -128,7 +120,7 @@ fn reads_wait_for_a_click(core: &Core, block: &Block) -> bool {
     block.proposed_by_agent()
         && core
             .session(&block.session)
-            .is_some_and(|def| def.read_policy == Policy::Ask)
+            .is_some_and(|session| session.settings.read_policy == Policy::Ask)
 }
 
 pub fn state_badge(block: &Block) -> (&'static str, String) {

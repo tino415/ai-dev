@@ -23,9 +23,9 @@ async fn harness_with_bash_session() -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let socket = format!("aidev-test-{}", short_id());
     let core = Core::open(dir.path(), "http://localhost:7471", &socket).unwrap();
-    let mut def = SessionDef::from_preset("sh", Preset::Bash, "bash --norc", &[]);
-    def.profile = Some("nb".into());
-    def.block_timeout_secs = Some(20);
+    let mut def = Session::from_preset("sh", Preset::Bash, "bash --norc", &[]);
+    def.settings.profile = Some("nb".into());
+    def.settings.block_timeout_secs = Some(20);
     core.save_session(def).unwrap();
     core.start_session("sh").await.unwrap();
     Harness { dir, core, socket }

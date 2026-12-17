@@ -6,6 +6,7 @@ pub mod core;
 pub mod html;
 pub mod mcp;
 pub mod model;
+pub mod sessions;
 pub mod terminal_view;
 pub mod tmux;
 pub mod vars;

@@ -22,13 +22,12 @@ use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::auth::{Auth, PASSKEY_SCRIPT};
-use crate::block_view::{
-    attach_line, block_view, policy_text, preset_name, session_heading, toggle_label,
-};
+use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
-use crate::core::{Change, Core, VariableScope};
+use crate::core::{Change, Core, ListedSession, VariableScope};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
+use crate::sessions::{Contents, Folder, setup_lines};
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
 
@@ -50,7 +49,7 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/buttons", get(buttons_page))
-        .route("/buttons/{session}/{name}/run", post(run_button))
+        .route("/buttons/{session}/{group}/{name}/run", post(run_button))
         .route("/one-off", get(|| async { Redirect::to("/") }))
         .route("/events", get(events))
         .route("/new", get(new_block).post(add_block))
@@ -530,21 +529,39 @@ async fn sessions_page(State(app): State<App>, Query(copy_from): Query<CopyFrom>
         .sessions()
         .await
         .iter()
-        .map(|(def, running)| session_row(&app.core, def, *running))
+        .map(|listed| session_row(&app.core, listed))
         .collect();
     let copied = copy_from.copy.and_then(|name| app.core.session(&name));
     let body = format!(
         "<div class=\"panel\"><h2>Sessions</h2>{rows}</div>{new_session}",
-        new_session = new_session_panel(copied.as_ref()),
+        new_session = new_session_panel(copied.as_ref().map(|session| &session.def)),
     );
     Html(page("Sessions", &body))
 }
 
-fn session_row(core: &Core, def: &SessionDef, running: bool) -> String {
-    let (toggle, working) = toggle_label(running);
+fn session_row(core: &Core, listed: &ListedSession) -> String {
+    match &listed.folder {
+        None => gone_session_row(core, listed),
+        Some(folder) => match &folder.contents {
+            Contents::Session(def) => startable_session_row(core, listed, folder, def),
+            Contents::CannotStart(reason) => session_that_cannot_start_row(listed, folder, reason),
+        },
+    }
+}
+
+fn startable_session_row(
+    core: &Core,
+    listed: &ListedSession,
+    folder: &Folder,
+    def: &SessionDef,
+) -> String {
+    let ListedSession {
+        settings, running, ..
+    } = listed;
+    let (toggle, working) = toggle_label(*running);
     format!(
         "<div class=\"session\"><div>{heading}\
-<div class=\"policy\">{status} · {policy}</div>{attach}\
+<div class=\"policy\">{status} · {policy}</div>{attach}{folder_line}\
 <form method=\"post\" action=\"/sessions/{n}/settings\" class=\"settings\">\
 <div class=\"commands\"><label>start command</label>\
 <input name=\"start_command\" value=\"{start}\">\
@@ -556,38 +573,109 @@ block seconds <input name=\"block_seconds\" size=\"4\" value=\"{block}\" placeho
 profile <input name=\"profile\" size=\"8\" value=\"{profile}\"><button data-working=\"Saving…\">Save</button></div></form></div>\
 <div class=\"row\"><form method=\"post\" action=\"/sessions/{n}/{toggle}\"><button data-working=\"{working}\">{toggle}</button></form>\
 <form method=\"get\" action=\"/sessions\"><input type=\"hidden\" name=\"copy\" value=\"{n}\"><button>copy</button></form>\
-<form method=\"post\" action=\"/sessions/{n}/delete\"><button class=\"no\" data-working=\"Deleting…\">delete</button></form></div></div>",
-        heading = session_heading(def, running),
-        attach = attach_line(core, def, running),
+{delete}</div></div>",
+        heading = session_heading(&def.name, def.preset.name(), *running),
+        attach = attach_line(core, &def.name, *running),
+        folder_line = folder_line(folder),
         n = esc(&def.name),
-        status = if running { "running" } else { "stopped" },
-        policy = policy_text(def),
+        status = if *running { "running" } else { "stopped" },
+        policy = policy_text(settings),
         start = esc(&def.start_command),
         setup = esc(&def.setup_commands.join("\n")),
         setup_rows = def.setup_commands.len().max(1),
-        next_start_note = if running {
+        next_start_note = if *running {
             "<div class=\"policy\">start and setup apply on the next start</div>"
         } else {
             ""
         },
-        run = policy_options(def.run_policy),
-        read = policy_options(def.read_policy),
-        idle = def.idle_timeout_secs / 60,
-        block = def
+        run = policy_options(settings.run_policy),
+        read = policy_options(settings.read_policy),
+        idle = settings.idle_timeout_secs / 60,
+        block = settings
             .block_timeout_secs
             .map(|secs| secs.to_string())
             .unwrap_or_default(),
-        profile = esc(&def.profile.clone().unwrap_or_default()),
+        profile = esc(&settings.profile.clone().unwrap_or_default()),
+        delete = delete_button(folder, *running),
+    )
+}
+
+fn session_that_cannot_start_row(listed: &ListedSession, folder: &Folder, reason: &str) -> String {
+    format!(
+        "<div class=\"session\"><div>{heading}<div class=\"policy err\">{reason}</div>{folder_line}</div>\
+<div class=\"row\">{delete}</div></div>",
+        heading = session_heading(&folder.name, "cannot start", false),
+        reason = esc(reason),
+        folder_line = folder_line(folder),
+        delete = delete_button(folder, listed.running),
+    )
+}
+
+fn gone_session_row(core: &Core, listed: &ListedSession) -> String {
+    format!(
+        "<div class=\"session\"><div>{heading}<div class=\"policy\">running · its folder sessions/{n}/ is gone; it ends at Stop or when idle</div>{attach}</div>\
+<div class=\"row\"><form method=\"post\" action=\"/sessions/{n}/stop\"><button data-working=\"Stopping…\">stop</button></form></div></div>",
+        heading = session_heading(&listed.name, "folder gone", true),
+        attach = attach_line(core, &listed.name, true),
+        n = esc(&listed.name),
+    )
+}
+
+fn folder_line(folder: &Folder) -> String {
+    format!(
+        "<div class=\"policy\">files in sessions/{}/ · {}</div>",
+        esc(&folder.name),
+        groups_and_buttons(folder.groups, folder.buttons)
+    )
+}
+
+fn groups_and_buttons(groups: usize, buttons: usize) -> String {
+    match (groups, buttons) {
+        (0, 0) => "no buttons".into(),
+        (groups, 0) => format!("{}, no buttons", counted(groups, "group")),
+        (groups, buttons) => format!(
+            "{}, {}",
+            counted(groups, "group"),
+            counted(buttons, "button")
+        ),
+    }
+}
+
+fn counted(count: usize, noun: &str) -> String {
+    match count {
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
+    }
+}
+
+fn delete_button(folder: &Folder, running: bool) -> String {
+    let stops = if running { "stops it and " } else { "" };
+    let with_buttons = match folder.buttons {
+        0 => String::new(),
+        buttons => format!(" with its {}", counted(buttons, "button")),
+    };
+    let question = format!(
+        "Delete {n}? This {stops}removes sessions/{n}/{with_buttons}.",
+        n = folder.name
+    );
+    format!(
+        "<button class=\"no\" hx-post=\"/sessions/{n}/delete\" hx-confirm=\"{question}\" data-working=\"Deleting…\">delete</button>",
+        n = esc(&path_segment(&folder.name)),
+        question = esc(&question),
     )
 }
 
 fn new_session_panel(copied: Option<&SessionDef>) -> String {
-    let preset = copied.map(preset_name).unwrap_or_default();
-    let presets: String = ["bash", "iex", "psql", "mysql"]
+    let preset = copied.map(|def| def.preset);
+    let presets: String = Preset::ALL
         .iter()
-        .map(|name| {
-            let selected = if *name == preset { " selected" } else { "" };
-            format!("<option{selected}>{name}</option>")
+        .map(|choice| {
+            let selected = if Some(*choice) == preset {
+                " selected"
+            } else {
+                ""
+            };
+            format!("<option{selected}>{}</option>", choice.name())
         })
         .collect();
     let (copy_line, autofocus) = match copied {
@@ -608,6 +696,7 @@ fn new_session_panel(copied: Option<&SessionDef>) -> String {
 <div class=\"row\"><input name=\"name\" placeholder=\"name\" required{autofocus}> <select name=\"preset\">{presets}</select></div>\
 <input name=\"start_command\" placeholder=\"start command, e.g. kubectl exec -it pod -- iex\" value=\"{start}\">\
 <textarea name=\"setup_commands\" placeholder=\"setup commands, one per line\" rows=\"{setup_rows}\">{setup}</textarea>\
+<div class=\"policy\">Create writes sessions/&lt;name&gt;/ with type, start and setup. A new session asks to run and to read.</div>\
 <div><button class=\"ok\" data-working=\"Creating…\">Create</button></div></form></div>",
         start = esc(copied
             .map(|def| def.start_command.as_str())
@@ -639,16 +728,13 @@ struct NewSessionForm {
 async fn create_session(State(app): State<App>, Form(form): Form<NewSessionForm>) -> Done {
     let preset = Preset::parse(&form.preset).ok_or_else(|| bad("unknown preset".into()))?;
     let setup = setup_lines(form.setup_commands.as_deref().unwrap_or_default());
-    let def = SessionDef::from_preset(
+    let session = Session::from_preset(
         &form.name,
         preset,
         form.start_command.as_deref().unwrap_or_default(),
         &setup,
     );
-    if app.core.session(&def.name).is_some() {
-        return Err(bad(format!("session {} already exists", def.name)));
-    }
-    app.core.save_session(def).map_err(bad)?;
+    app.core.create_session(session).map_err(bad)?;
     Ok(Redirect::to("/sessions"))
 }
 
@@ -665,9 +751,13 @@ async fn stop_session(State(app): State<App>, Path(name): Path<String>) -> Done 
     Ok(Redirect::to("/sessions"))
 }
 
-async fn delete_session(State(app): State<App>, Path(name): Path<String>) -> Done {
+async fn delete_session(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+) -> Answer {
     app.core.delete_session(&name).await.map_err(bad)?;
-    Ok(Redirect::to("/sessions"))
+    Ok(navigate(&headers, "/sessions"))
 }
 
 #[derive(Deserialize)]
@@ -686,32 +776,33 @@ async fn update_session(
     Path(name): Path<String>,
     Form(form): Form<SettingsForm>,
 ) -> Done {
-    let mut def = app
+    let Session { mut def, settings } = app
         .core
         .session(&name)
         .ok_or_else(|| bad("unknown session".into()))?;
-    if let Some(start_command) = form.start_command {
+    if let Some(start_command) = form.start_command
+        && start_command != def.start_command.replace('\n', "")
+    {
         def.start_command = start_command;
     }
     if let Some(setup_commands) = &form.setup_commands {
         def.setup_commands = setup_lines(setup_commands);
     }
-    def.run_policy = parse_policy(&form.run_policy);
-    def.read_policy = parse_policy(&form.read_policy);
-    def.idle_timeout_secs = form.idle_minutes.max(1) * 60;
-    if let Some(block_seconds) = &form.block_seconds {
-        def.block_timeout_secs = parse_block_seconds(block_seconds)?;
-    }
-    def.profile = form.profile.filter(|p| !p.is_empty());
-    app.core.save_session(def).map_err(bad)?;
+    let block_timeout_secs = match &form.block_seconds {
+        Some(block_seconds) => parse_block_seconds(block_seconds)?,
+        None => settings.block_timeout_secs,
+    };
+    let settings = SessionSettings {
+        run_policy: parse_policy(&form.run_policy),
+        read_policy: parse_policy(&form.read_policy),
+        idle_timeout_secs: form.idle_minutes.max(1) * 60,
+        block_timeout_secs,
+        profile: form.profile.filter(|p| !p.is_empty()),
+    };
+    app.core
+        .save_session(Session { def, settings })
+        .map_err(bad)?;
     Ok(Redirect::to("/sessions"))
-}
-
-fn setup_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(str::to_string)
-        .collect()
 }
 
 fn parse_block_seconds(text: &str) -> Result<Option<u64>, Fail> {
@@ -745,12 +836,11 @@ async fn terminal_page(
     State(app): State<App>,
     Path(name): Path<String>,
 ) -> Result<Html<String>, Fail> {
-    let def = app
-        .core
-        .session(&name)
-        .ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
     let running = app.core.is_running(&name).await;
-    Ok(Html(terminal_view::page(&def, running)))
+    if !running && app.core.session(&name).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such session".into()));
+    }
+    Ok(Html(terminal_view::page(&name, running)))
 }
 
 #[derive(Deserialize)]
@@ -789,10 +879,11 @@ async fn terminal_socket(
             "the terminal answers pages of this origin only".into(),
         ));
     }
-    app.core
-        .session(&name)
-        .ok_or((StatusCode::NOT_FOUND, "no such session".into()))?;
-    if !app.core.is_running(&name).await {
+    let running = app.core.is_running(&name).await;
+    if !running && app.core.session(&name).is_none() {
+        return Err((StatusCode::NOT_FOUND, "no such session".into()));
+    }
+    if !running {
         return Err((
             StatusCode::CONFLICT,
             format!("session {name} is not running"),
@@ -1073,7 +1164,26 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
     )))
 }
 
-async fn run_button(State(app): State<App>, Path((session, name)): Path<(String, String)>) -> Done {
-    app.core.run_button(&session, &name).await.map_err(bad)?;
-    Ok(Redirect::to(&format!("/buttons#button-{session}~{name}")))
+async fn run_button(
+    State(app): State<App>,
+    Path((session, group, name)): Path<(String, String, String)>,
+) -> Done {
+    app.core
+        .run_button(&session, &group, &name)
+        .await
+        .map_err(bad)?;
+    Ok(Redirect::to(&format!(
+        "/buttons#button-{session}~{group}~{name}"
+    )))
+}
+
+fn path_segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            other => format!("%{other:02X}"),
+        })
+        .collect()
 }

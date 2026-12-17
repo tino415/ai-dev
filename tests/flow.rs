@@ -35,8 +35,8 @@ async fn bash_session_with_block_limit(
     name: &str,
     block_timeout_secs: Option<u64>,
 ) {
-    let mut def = SessionDef::from_preset(name, Preset::Bash, "bash --norc", &[]);
-    def.block_timeout_secs = block_timeout_secs;
+    let mut def = Session::from_preset(name, Preset::Bash, "bash --norc", &[]);
+    def.settings.block_timeout_secs = block_timeout_secs;
     core.save_session(def).unwrap();
     core.start_session(name).await.unwrap();
 }
@@ -122,8 +122,8 @@ async fn auto_policies_run_and_release_without_a_click_for_agents() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
-    def.run_policy = Policy::Auto;
-    def.read_policy = Policy::Auto;
+    def.settings.run_policy = Policy::Auto;
+    def.settings.read_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
 
     let block = h
@@ -141,8 +141,8 @@ async fn a_failed_agent_block_is_released_under_an_auto_read_policy() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
-    def.run_policy = Policy::Auto;
-    def.read_policy = Policy::Auto;
+    def.settings.run_policy = Policy::Auto;
+    def.settings.read_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
 
     let block = h
@@ -254,7 +254,7 @@ async fn a_session_idle_past_its_timeout_is_stopped() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
-    def.idle_timeout_secs = 1;
+    def.settings.idle_timeout_secs = 1;
     h.core.save_session(def).unwrap();
     assert!(h.core.is_running("sh").await);
 
@@ -322,7 +322,7 @@ async fn a_corrupt_state_file_is_reported_not_replaced_by_an_empty_one() {
 #[tokio::test]
 async fn failed_setup_command_stops_the_session() {
     let h = harness();
-    let def = SessionDef::from_preset(
+    let def = Session::from_preset(
         "sh",
         Preset::Bash,
         "bash --norc",
@@ -338,7 +338,7 @@ async fn failed_setup_command_stops_the_session() {
 async fn a_bash_session_starts_in_a_login_shell() {
     let h = harness();
     h.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     h.core.start_session("sh").await.unwrap();
 
@@ -618,8 +618,8 @@ async fn run_again_after_a_one_click_run_waits_for_read_approval() {
 #[tokio::test]
 async fn an_auto_run_proposal_on_a_stopped_session_stays_proposed() {
     let h = harness();
-    let mut def = SessionDef::from_preset("sh", Preset::Bash, "bash --norc", &[]);
-    def.run_policy = Policy::Auto;
+    let mut def = Session::from_preset("sh", Preset::Bash, "bash --norc", &[]);
+    def.settings.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
 
     let block = h
@@ -710,13 +710,8 @@ async fn a_block_that_is_not_finished_or_failed_cannot_be_deleted() {
 }
 
 fn saved_bash_session(core: &Arc<Core>, name: &str) {
-    core.save_session(SessionDef::from_preset(
-        name,
-        Preset::Bash,
-        "bash --norc",
-        &[],
-    ))
-    .unwrap();
+    core.save_session(Session::from_preset(name, Preset::Bash, "bash --norc", &[]))
+        .unwrap();
 }
 
 fn propose_named(core: &Arc<Core>, name: &str, description: &str) -> Result<Block, String> {
@@ -875,7 +870,7 @@ async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
-    def.run_policy = Policy::Auto;
+    def.settings.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
     let asked = propose_one_off(&h.core, "disk", "echo first-run").unwrap();
     wait_for(&h.core, &asked.id, BlockState::Finished).await;
@@ -903,7 +898,7 @@ async fn a_new_one_off_block_is_kept_when_every_other_kept_block_is_busy() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let mut def = h.core.session("sh").unwrap();
-    def.run_policy = Policy::Auto;
+    def.settings.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
     let busy = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
     h.core.approve_run(&busy.id, None, None).unwrap();
@@ -1228,14 +1223,14 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     use std::os::unix::fs::PermissionsExt;
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let folder = h.dir.path().join("buttons/sh");
+    let folder = h.dir.path().join("sessions/sh/tools");
     std::fs::create_dir(&folder).unwrap();
     let script = folder.join("hello");
     std::fs::write(&script, "# Says hello\necho hello\n").unwrap();
     let listed = ai_dev::buttons::list(&h.core).unwrap();
     assert_eq!(listed[0].session, "sh");
     assert_eq!(listed[0].description, "Says hello");
-    let id = h.core.run_button("sh", "hello").await.unwrap();
+    let id = h.core.run_button("sh", "tools", "hello").await.unwrap();
     let block = wait_for(&h.core, &id, BlockState::Finished).await;
     assert_eq!(block.output.as_deref(), Some("hello"));
     assert!(h.core.one_off_blocks_oldest_first().is_empty());
@@ -1251,16 +1246,16 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
         )
         .unwrap();
     let mut def = h.core.session("sh").unwrap();
-    def.profile = Some("test".into());
+    def.settings.profile = Some("test".into());
     h.core.save_session(def).unwrap();
     std::fs::write(&script, "( echo {{name}} )\n").unwrap();
-    let second = h.core.run_button("sh", "hello").await.unwrap();
+    let second = h.core.run_button("sh", "tools", "hello").await.unwrap();
     wait_for(&h.core, &second, BlockState::Finished).await;
     assert!(h.core.block(&id).is_none());
     let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
     assert_eq!(
         reopened
-            .button_run("sh", "hello")
+            .button_run("sh", "tools", "hello")
             .unwrap()
             .output
             .as_deref(),
@@ -1278,7 +1273,7 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
         0o600
     );
     std::fs::write(folder.join("hello.sh"), "echo duplicate").unwrap();
-    assert!(h.core.run_button("sh", "hello").await.is_err());
+    assert!(h.core.run_button("sh", "tools", "hello").await.is_err());
 }
 
 #[test]
@@ -1286,23 +1281,67 @@ fn buttons_explain_empty_and_invalid_folders() {
     let h = harness();
     assert_eq!(
         ai_dev::buttons::render(&h.core).unwrap(),
-        "No buttons yet. A file in buttons/&lt;session&gt;/ is a button of that session."
+        "No buttons yet. A file in sessions/&lt;session&gt;/&lt;group&gt;/ is a button of that session."
     );
-    std::fs::create_dir(h.dir.path().join("buttons/missing")).unwrap();
+    let sessions = h.dir.path().join("sessions");
+    std::fs::create_dir_all(sessions.join("k8s/tools")).unwrap();
+    std::fs::write(sessions.join("k8s/type"), "zsh\n").unwrap();
+    std::fs::write(sessions.join("k8s/tools/hello"), "echo hi").unwrap();
     h.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
-    std::fs::create_dir(h.dir.path().join("buttons/sh")).unwrap();
-    std::fs::write(h.dir.path().join("buttons/sh/invalid name"), "echo no").unwrap();
+    std::fs::write(sessions.join("sh/notes.sh"), "echo no").unwrap();
+    std::fs::create_dir_all(sessions.join("sh/tools/old")).unwrap();
+    std::fs::write(sessions.join("sh/tools/invalid name"), "echo no").unwrap();
     let page = ai_dev::buttons::render(&h.core).unwrap();
-    assert!(page.contains("no session named missing"));
+    assert!(page.contains("sessions/k8s/type says “zsh”, not bash, iex, psql or mysql"));
+    assert!(page.contains("sessions/sh/notes.sh: a button goes in a group folder"));
+    assert!(page.contains("sessions/sh/tools/old/: a group holds files, not folders"));
     assert!(page.contains("invalid name is not a valid block name"));
     assert!(!page.contains("<button"));
 }
 
+#[test]
+fn buttons_show_a_heading_per_session_and_a_subheading_per_group_in_name_order() {
+    let h = harness();
+    h.core
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    let sessions = h.dir.path().join("sessions");
+    for (group, name) in [("system", "pull"), ("release", "ship"), ("release", "pin")] {
+        std::fs::create_dir_all(sessions.join("sh").join(group)).unwrap();
+        std::fs::write(sessions.join("sh").join(group).join(name), "echo").unwrap();
+    }
+    std::fs::create_dir_all(sessions.join("sh/system")).unwrap();
+    std::fs::write(sessions.join("sh/system/ship.sh"), "echo").unwrap();
+    let listed: Vec<(String, String)> = ai_dev::buttons::list(&h.core)
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.group, b.name))
+        .collect();
+    let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(g, n)| (g.to_string(), n.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        listed,
+        pairs(&[
+            ("release", "pin"),
+            ("release", "ship"),
+            ("system", "pull"),
+            ("system", "ship")
+        ])
+    );
+    let page = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(page.contains("<h2>sh</h2><h3>release</h3>"));
+    assert!(page.contains("action=\"/buttons/sh/system/ship/run\""));
+}
+
 fn set_profile(core: &Core, profile: &str) {
     let mut def = core.session("sh").unwrap();
-    def.profile = Some(profile.into());
+    def.settings.profile = Some(profile.into());
     core.save_session(def).unwrap();
 }
 
@@ -1323,7 +1362,7 @@ fn old_state_and_variable_files_load_and_drop_unused_fields_on_save() {
     .unwrap();
     let core = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
     core.create_profile("test").unwrap();
-    core.save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+    core.save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     for file in [state, variables] {
         assert!(!std::fs::read_to_string(file).unwrap().contains("old"))
@@ -1332,4 +1371,113 @@ fn old_state_and_variable_files_load_and_drop_unused_fields_on_save() {
         core.propose_block("sh", "true", HUMAN, &explained("why"))
             .is_err()
     );
+}
+
+#[test]
+fn the_settings_of_an_old_state_file_stay_with_the_folder_of_the_same_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    let old_session = |name: &str| {
+        format!(
+            r#"{{"name":"{name}","start_command":"","setup_commands":[],"marker_template":"x","profile":null,"run_policy":"auto","read_policy":"auto","idle_timeout_secs":60}}"#
+        )
+    };
+    std::fs::write(
+        &state,
+        format!(
+            r#"{{"sessions":[{},{}],"passkeys":[]}}"#,
+            old_session("dev"),
+            old_session("gone")
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("sessions/dev")).unwrap();
+    std::fs::write(dir.path().join("sessions/dev/type"), "bash\n").unwrap();
+    let core = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
+    let dev = core.session("dev").unwrap();
+    assert_eq!(dev.settings.run_policy, Policy::Auto);
+    assert_eq!(dev.settings.read_policy, Policy::Auto);
+    assert_eq!(dev.settings.idle_timeout_secs, 60);
+    let copy = std::fs::read_to_string(dir.path().join("state-with-sessions.json")).unwrap();
+    assert!(copy.contains("gone"));
+    let saved = std::fs::read_to_string(&state).unwrap();
+    assert!(!saved.contains("gone"));
+    assert!(!saved.contains("start_command"));
+    std::fs::create_dir_all(dir.path().join("sessions/gone")).unwrap();
+    std::fs::write(dir.path().join("sessions/gone/type"), "bash\n").unwrap();
+    let reopened = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
+    assert_eq!(
+        reopened.session("gone").unwrap().settings.run_policy,
+        Policy::Ask
+    );
+    assert_eq!(
+        reopened.session("dev").unwrap().settings.run_policy,
+        Policy::Auto
+    );
+}
+
+#[test]
+fn a_session_folder_reads_missing_start_and_setup_as_empty_and_its_files_on_each_use() {
+    let h = harness();
+    let folder = h.dir.path().join("sessions/iex-dev");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "iex\n").unwrap();
+    let session = h.core.session("iex-dev").unwrap();
+    assert_eq!(session.def.preset, Preset::Iex);
+    assert_eq!(session.def.start_command, "");
+    assert!(session.def.setup_commands.is_empty());
+    std::fs::write(folder.join("start"), "iex -S mix\n").unwrap();
+    std::fs::write(folder.join("setup"), "alias A\n\nalias B\n").unwrap();
+    let session = h.core.session("iex-dev").unwrap();
+    assert_eq!(session.def.start_command, "iex -S mix");
+    assert_eq!(session.def.setup_commands, ["alias A", "alias B"]);
+}
+
+#[test]
+fn saving_the_same_commands_leaves_hand_written_session_files_as_they_are() {
+    let h = harness();
+    let folder = h.dir.path().join("sessions/sh");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash").unwrap();
+    std::fs::write(folder.join("start"), "bash --norc").unwrap();
+    std::fs::write(folder.join("setup"), "cd /srv\n\nset -o pipefail").unwrap();
+    let mut session = h.core.session("sh").unwrap();
+    session.settings.run_policy = Policy::Auto;
+    h.core.save_session(session).unwrap();
+    let read = |file| std::fs::read_to_string(folder.join(file)).unwrap();
+    assert_eq!(read("type"), "bash");
+    assert_eq!(read("start"), "bash --norc");
+    assert_eq!(read("setup"), "cd /srv\n\nset -o pipefail");
+}
+
+#[tokio::test]
+async fn a_folder_that_returns_under_a_removed_name_asks_again() {
+    let h = harness();
+    let mut session = Session::from_preset("sh", Preset::Bash, "", &[]);
+    session.settings.run_policy = Policy::Auto;
+    h.core.save_session(session).unwrap();
+    let folder = h.dir.path().join("sessions/sh");
+    std::fs::remove_dir_all(&folder).unwrap();
+    h.core.reap_idle_sessions().await;
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash\n").unwrap();
+    assert_eq!(
+        h.core.session("sh").unwrap().settings.run_policy,
+        Policy::Ask
+    );
+}
+
+#[tokio::test]
+async fn a_running_session_whose_folder_is_gone_is_listed_after_a_restart() {
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    std::fs::remove_dir_all(h.dir.path().join("sessions/sh")).unwrap();
+    let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
+    let listed = reopened.sessions().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "sh");
+    assert!(listed[0].running);
+    assert!(listed[0].folder.is_none());
+    reopened.stop_session("sh").await;
+    assert!(reopened.sessions().await.is_empty());
 }

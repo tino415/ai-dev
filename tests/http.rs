@@ -213,7 +213,7 @@ async fn an_mcp_call_without_the_static_token_is_refused() {
 async fn a_call_to_the_one_off_tools_without_the_static_token_is_refused() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
 
     for (tool, args) in one_off_calls() {
@@ -243,12 +243,7 @@ fn one_off_calls() -> [(&'static str, Value); 3] {
 async fn read_block_returns_the_output_only_after_let_agent_read() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
+        .save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
         .unwrap();
     s.core.start_session("sh").await.unwrap();
     let [propose, read, _] = one_off_calls();
@@ -293,7 +288,7 @@ async fn read_block_returns_the_output_only_after_let_agent_read() {
 async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     s.core
         .add_my_block("sh", "psql postgres://admin:pw@db", "load", "")
@@ -310,7 +305,7 @@ async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
 async fn a_second_reject_of_a_one_off_block_answers_it_unchanged() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     let [propose, _, _] = one_off_calls();
     let proposed = Server::tool_text(
@@ -343,7 +338,7 @@ async fn a_second_reject_of_a_one_off_block_answers_it_unchanged() {
 async fn a_one_off_block_rejected_with_a_reason_gives_the_agent_the_reason() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
     let [propose, read, rerun] = one_off_calls();
     let proposed = Server::tool_text(
@@ -375,12 +370,7 @@ async fn a_one_off_block_rejected_with_a_reason_gives_the_agent_the_reason() {
 async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun() {
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
+        .save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
         .unwrap();
     s.core.start_session("sh").await.unwrap();
     let [propose, read, rerun] = one_off_calls();
@@ -418,7 +408,7 @@ async fn a_one_off_block_the_owner_removed_reads_as_removed_and_cannot_be_rerun(
 
 async fn with_a_session(s: &Server) {
     s.core
-        .save_session(SessionDef::from_preset("sh", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
 }
 
@@ -522,8 +512,8 @@ async fn secret_values_never_reach_list_variables() {
             false,
         )
         .unwrap();
-    let mut def = SessionDef::from_preset("sh", Preset::Bash, "", &[]);
-    def.profile = Some("prod".into());
+    let mut def = Session::from_preset("sh", Preset::Bash, "", &[]);
+    def.settings.profile = Some("prod".into());
     s.core.save_session(def).unwrap();
 
     let (_, reply) = s
@@ -698,7 +688,7 @@ async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
     let s = server().await;
     with_a_session(&s).await;
     s.core
-        .save_session(SessionDef::from_preset("dev", Preset::Bash, "", &[]))
+        .save_session(Session::from_preset("dev", Preset::Bash, "", &[]))
         .unwrap();
     let cookie = s.signed_in_cookie();
     let first = s
@@ -740,12 +730,7 @@ async fn read_waits_for_the_run_and_release_before_returning_output() {
     use std::time::Duration;
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
+        .save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
         .unwrap();
     s.core.start_session("sh").await.unwrap();
     let [propose, ..] = one_off_calls();
@@ -835,12 +820,7 @@ async fn a_waiting_read_stays_pending_until_hidden_or_removed() {
     use std::time::Duration;
     let s = server().await;
     s.core
-        .save_session(SessionDef::from_preset(
-            "sh",
-            Preset::Bash,
-            "bash --norc",
-            &[],
-        ))
+        .save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
         .unwrap();
     s.core.start_session("sh").await.unwrap();
     for hide in [true, false] {
@@ -888,4 +868,127 @@ async fn a_waiting_read_stays_pending_until_hidden_or_removed() {
         }
         assert!(!result.to_string().contains("load-42"));
     }
+}
+
+impl Server {
+    async fn post_form(&self, path: &str, form: &[(&str, &str)]) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header("cookie", self.signed_in_cookie())
+            .form(form)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    fn session_file(&self, session: &str, file: &str) -> std::path::PathBuf {
+        self._dir.path().join("sessions").join(session).join(file)
+    }
+}
+
+const PROD_DB: [(&str, &str); 4] = [
+    ("name", "prod-db"),
+    ("preset", "psql"),
+    ("start_command", "psql service=prod-ro"),
+    ("setup_commands", "\\pset pager off\r\n\r\n\\x auto"),
+];
+
+#[tokio::test]
+async fn a_session_created_on_the_page_is_a_folder_holding_its_type_start_and_setup() {
+    let s = server().await;
+    let created = s.post_form("/sessions", &PROD_DB).await;
+    assert_eq!(created.status().as_u16(), 303);
+    let read = |file| std::fs::read_to_string(s.session_file("prod-db", file)).unwrap();
+    assert_eq!(read("type"), "psql\n");
+    assert_eq!(read("start"), "psql service=prod-ro\n");
+    assert_eq!(read("setup"), "\\pset pager off\n\\x auto\n");
+    let session = s.core.session("prod-db").unwrap();
+    assert_eq!(session.settings.run_policy, Policy::Ask);
+    assert_eq!(session.settings.read_policy, Policy::Ask);
+    let again = s.post_form("/sessions", &PROD_DB).await;
+    assert_eq!(
+        again.text().await.unwrap(),
+        "session prod-db already exists"
+    );
+}
+
+#[tokio::test]
+async fn saving_only_a_policy_leaves_the_session_files_untouched() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+    let modified = |file| {
+        std::fs::metadata(s.session_file("prod-db", file))
+            .unwrap()
+            .modified()
+            .unwrap()
+    };
+    let before = ["type", "start", "setup"].map(modified);
+    let saved = s
+        .post_form(
+            "/sessions/prod-db/settings",
+            &[
+                ("start_command", "psql service=prod-ro"),
+                ("setup_commands", "\\pset pager off\r\n\\x auto"),
+                ("run_policy", "auto"),
+                ("read_policy", "ask"),
+                ("idle_minutes", "30"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status().as_u16(), 303);
+    assert_eq!(["type", "start", "setup"].map(modified), before);
+    assert_eq!(
+        s.core.session("prod-db").unwrap().settings.run_policy,
+        Policy::Auto
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_session_asks_with_its_button_count_and_removes_its_folder() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+    for (group, name) in [("tables", "sizes"), ("locks", "waiting")] {
+        let folder = s.session_file("prod-db", group);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join(name), "select 1;").unwrap();
+    }
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+    assert!(page.contains("files in sessions/prod-db/ · 2 groups, 2 buttons"));
+    assert!(page.contains(
+        "hx-confirm=\"Delete prod-db? This removes sessions/prod-db/ with its 2 buttons.\""
+    ));
+    let deleted = s.post_form("/sessions/prod-db/delete", &[]).await;
+    assert_eq!(deleted.status().as_u16(), 303);
+    assert!(!s._dir.path().join("sessions/prod-db").exists());
+    assert!(s.core.session("prod-db").is_none());
+}
+
+#[tokio::test]
+async fn a_folder_whose_type_is_not_one_of_the_four_is_listed_with_its_reason_and_cannot_start() {
+    let s = server().await;
+    std::fs::create_dir_all(s._dir.path().join("sessions/k8s")).unwrap();
+    std::fs::write(s.session_file("k8s", "type"), "zsh\n").unwrap();
+    let reason = "sessions/k8s/type says “zsh”, not bash, iex, psql or mysql";
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+    assert!(page.contains("<b>k8s</b> <span class=\"kind\">cannot start</span>"));
+    assert!(page.contains(reason));
+    assert!(page.contains("hx-post=\"/sessions/k8s/delete\""));
+    assert!(!page.contains("/sessions/k8s/start"));
+    assert!(!page.contains("/sessions/k8s/settings"));
+    let started = s.post_form("/sessions/k8s/start", &[]).await;
+    assert_eq!(
+        started.text().await.unwrap(),
+        format!("session k8s cannot start: {reason}")
+    );
+    let (_, proposed) = s
+        .call_tool(
+            Some(&s.static_token),
+            "propose_block",
+            json!({ "agent": "agent-a", "session": "k8s", "code": "true", "name": "t", "description": "Does nothing.", "why": "to try" }),
+        )
+        .await;
+    assert_eq!(
+        Server::tool_text(&proposed)["error"],
+        format!("session k8s cannot start: {reason}")
+    );
 }

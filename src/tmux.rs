@@ -126,6 +126,13 @@ impl Tmux {
             .ok()
     }
 
+    pub async fn session_names(&self) -> Vec<String> {
+        self.run(&["list-sessions", "-F", "#{session_name}"])
+            .await
+            .map(|names| names.lines().map(str::to_string).collect())
+            .unwrap_or_default()
+    }
+
     async fn pane_dead(&self, session: &str) -> Option<bool> {
         self.run(&[
             "list-panes",

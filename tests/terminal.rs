@@ -38,13 +38,8 @@ async fn server_with_a_shell_session() -> Server {
     let core = Core::open(dir.path(), ORIGIN, &format!("aidev-test-{}", short_id())).unwrap();
     let auth = Arc::new(Auth::new(dir.path(), ORIGIN, &dir.path().join("agent_token")).unwrap());
     let cookie = auth.open_session().split(';').next().unwrap().to_string();
-    core.save_session(SessionDef::from_preset(
-        "sh",
-        Preset::Bash,
-        "bash --norc",
-        &[],
-    ))
-    .unwrap();
+    core.save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
+        .unwrap();
     let app = ai_dev::app_router(
         Arc::clone(&core),
         auth,
