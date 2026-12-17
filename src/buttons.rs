@@ -136,33 +136,7 @@ pub fn render(core: &Core) -> Result<String> {
             write!(html, "<p class=err>{}</p>", esc(&error)).unwrap();
             continue;
         }
-        let Button {
-            session,
-            group,
-            name,
-            ..
-        } = &button;
-        let run = core.button_run(session, group, name);
-        let language = core
-            .session(session)
-            .map(|session| Language::of(session.def.preset));
-        let script_label = language
-            .map(|language| format!(" <span class=\"lang\">· {}</span>", language.label()))
-            .unwrap_or_default();
-        let busy = run
-            .as_ref()
-            .is_some_and(|b| matches!(b.state, BlockState::Queued | BlockState::Running));
-        let id = format!("button-{session}~{group}~{name}");
-        let action = if busy {
-            format!(
-                r##"<span hx-get="/buttons" hx-select="[id='{id}']" hx-trigger="every 1s" hx-target="closest article" hx-swap="outerHTML">Running…</span>"##
-            )
-        } else {
-            format!(
-                r#"<form method="post" action="/buttons/{session}/{group}/{name}/run"><button class="primary" data-working="Running…">Run</button></form>"#
-            )
-        };
-        write!(html,r#"<article class="panel" id="{id}"><div class="row"><strong>{name}</strong>{action}</div><p>{}</p><details><summary>Script{script_label}</summary><pre>{}</pre></details>{}</article>"#,esc(&button.description),code_html(language, &button.script),output(run)).unwrap();
+        html.push_str(&card(core, &button, false, None));
     }
     if html.is_empty() {
         html.push_str(
@@ -172,13 +146,84 @@ pub fn render(core: &Core) -> Result<String> {
     Ok(html)
 }
 
-fn output(run: Option<Block>) -> String {
+pub fn find(core: &Core, session: &str, group: &str, name: &str) -> Result<Button> {
+    let button = list(core)?
+        .into_iter()
+        .find(|b| b.session == session && b.group == group && b.name == name)
+        .ok_or("unknown button")?;
+    if let Some(error) = button.error {
+        return Err(error);
+    }
+    Ok(button)
+}
+
+pub fn card(core: &Core, button: &Button, stopped: bool, error: Option<&str>) -> String {
+    let Button {
+        session,
+        group,
+        name,
+        ..
+    } = button;
+    let run = core.button_run(session, group, name);
+    let stopped = stopped || run.as_ref().is_some_and(|b| b.session_stopped);
+    let language = core.session(session).map(|s| Language::of(s.def.preset));
+    let script_label = language
+        .map(|language| format!(" <span class=\"lang\">· {}</span>", language.label()))
+        .unwrap_or_default();
+    let path = format!("/buttons/{session}/{group}/{name}");
+    let id = format!("button-{session}~{group}~{name}");
+    let (action, confirmation) = match run.as_ref() {
+        Some(b) if matches!(b.state, BlockState::Queued | BlockState::Running) => {
+            (format!("{:?}…", b.state), String::new())
+        }
+        _ if button.error.is_some() => (String::new(), String::new()),
+        _ if stopped => (
+            String::new(),
+            crate::block_view::stopped_actions(session, &path, ""),
+        ),
+        _ => (
+            format!(
+                r#"<form method="post" action="{path}/run" hx-post="{path}/run"><button class="primary" data-working="Running…">Run</button></form>"#
+            ),
+            String::new(),
+        ),
+    };
+    let error = error
+        .or(button.error.as_deref())
+        .map(|text| format!("<p class=err>{}</p>", esc(text)))
+        .unwrap_or_default();
+    format!(
+        r#"<article class="panel" id="{id}" hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:drop"><div class="row"><strong>{name}</strong>{action}</div>{error}{confirmation}<p>{}</p><details><summary>Script{script_label}</summary><pre>{}</pre></details>{}</article>"#,
+        esc(&button.description),
+        code_html(language, &button.script),
+        output(run.as_ref(), &path)
+    )
+}
+
+fn output(run: Option<&Block>, path: &str) -> String {
     let Some(block) = run else {
         return String::new();
     };
+    if block.state == BlockState::Pending {
+        return String::new();
+    }
     let output = esc(block.output.as_deref().unwrap_or_default());
+    let mut poll = String::new();
+    let mut controls = String::new();
+    if matches!(block.state, BlockState::Running | BlockState::Queued) {
+        let state = if block.state == BlockState::Running {
+            controls = crate::block_view::hidden_input_actions(&format!("{path}/{}", block.id));
+            "running"
+        } else {
+            "queued"
+        };
+        poll = format!(
+            r#" hx-get="{path}/status?id={}&amp;state={state}" hx-trigger="every 1s" hx-target="this" hx-swap="innerHTML" hx-sync="closest article:abort""#,
+            block.id
+        );
+    }
     format!(
-        r#"<p class="policy">Last run · {:?}</p><pre class="out">{output}</pre>"#,
+        r#"<p class="policy">Last run · {:?}</p><pre class="out"{poll}>{output}</pre>{controls}"#,
         block.state
     )
 }

@@ -751,6 +751,9 @@ impl Core {
     fn set_session_stopped(&self, id: &str, stopped: bool) -> Result<()> {
         let mut state = self.state();
         let block = block_mut(&mut state, id)?;
+        if stopped {
+            block.state = BlockState::Pending;
+        }
         block.session_stopped = stopped;
         let home = block.home.clone();
         drop(state);
@@ -973,14 +976,13 @@ impl Core {
             }
         };
         let def = &session.def;
+        let lock = self.session_lock(&def.name);
+        let _guard = lock.lock().await;
         if !self.is_running(&def.name).await {
-            self.set_block_state(id, BlockState::Pending);
             let _ = self.set_session_stopped(id, true);
             return;
         }
         let set = vars::effective(&self.state().vars, session.settings.profile.as_deref());
-        let lock = self.session_lock(&def.name);
-        let _guard = lock.lock().await;
         if !self.start_running(id) {
             return;
         }
@@ -1191,17 +1193,6 @@ impl Core {
         if (released_by_policy || released_by_a_click) && block.proposed_by_agent() {
             block.read = ReadDecision::Released;
         }
-        drop(state);
-        self.notify_block(&home, id);
-    }
-
-    fn set_block_state(&self, id: &str, new_state: BlockState) {
-        let mut state = self.state();
-        let Ok(block) = block_mut(&mut state, id) else {
-            return;
-        };
-        block.state = new_state;
-        let home = block.home.clone();
         drop(state);
         self.notify_block(&home, id);
     }
@@ -1804,37 +1795,62 @@ impl Core {
             .cloned()
     }
 
+    pub async fn start_and_run_button(
+        self: &Arc<Self>,
+        session: &str,
+        group: &str,
+        name: &str,
+    ) -> Result<Option<String>> {
+        self.queue_button(session, group, name, true).await
+    }
+
     pub async fn run_button(
         self: &Arc<Self>,
         session: &str,
         group: &str,
         name: &str,
-    ) -> Result<String> {
-        let button = crate::buttons::list(self)?
-            .into_iter()
-            .find(|b| b.session == session && b.group == group && b.name == name)
-            .ok_or("unknown button")?;
-        if let Some(reason) = button.error {
-            return Err(reason);
+    ) -> Result<Option<String>> {
+        self.queue_button(session, group, name, false).await
+    }
+
+    async fn queue_button(
+        self: &Arc<Self>,
+        session: &str,
+        group: &str,
+        name: &str,
+        start: bool,
+    ) -> Result<Option<String>> {
+        let previous = self.button_run(session, group, name);
+        if previous
+            .as_ref()
+            .is_some_and(|b| matches!(b.state, BlockState::Running | BlockState::Queued))
+        {
+            return Err("button already running".into());
         }
+        if start {
+            crate::buttons::find(self, session, group, name)?;
+            self.start_session(session).await?;
+        }
+        let button = crate::buttons::find(self, session, group, name)?;
         if !self.is_running(session).await {
-            return Err(format!("Start {session} on Sessions first."));
+            return Ok(None);
         }
         let mut block = Block::new(Home::Button, session, &button.script, HUMAN);
         block.name = Some(name.into());
         block.group = Some(group.into());
         let id = block.id.clone();
         let mut state = self.state();
-        if state.blocks.iter().any(|b| {
-            b.is_button(session, group, name)
-                && matches!(b.state, BlockState::Running | BlockState::Queued)
-        }) {
+        let current = state
+            .blocks
+            .iter()
+            .find(|b| b.is_button(session, group, name));
+        if current.map(|b| &b.id) != previous.as_ref().map(|b| &b.id) {
             return Err("button already running".into());
         }
         state.blocks.retain(|b| !b.is_button(session, group, name));
         state.blocks.push(block);
         self.queue_run(state, &id, None, None, false)?;
-        Ok(id)
+        Ok(Some(id))
     }
 }
 #[derive(Default)]

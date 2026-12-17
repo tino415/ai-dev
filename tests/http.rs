@@ -180,7 +180,11 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/b/x/input",
         "/b/x/interrupt",
         "/new",
-        "/buttons/sh/hello/run",
+        "/buttons/sh/tools/check/run",
+        "/buttons/sh/tools/check/start-and-run",
+        "/buttons/sh/tools/check/cancel-start",
+        "/buttons/sh/tools/check/x/input",
+        "/buttons/sh/tools/check/x/interrupt",
         "/sessions/x/start",
     ] {
         let response = s
@@ -1051,4 +1055,191 @@ async fn find_answers_only_a_signed_in_browser() {
         .unwrap()
         .status();
     assert!(status.is_redirection() || status == 401, "{status}");
+}
+
+const BUTTON: &str = "/buttons/sh/tools/check";
+
+impl Server {
+    fn install_button(&self, script: &str) {
+        let folder = self._dir.path().join("sessions/sh/tools");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("check"), script).unwrap();
+    }
+
+    async fn button_post(&self, path: &str, value: &str) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header("cookie", self.signed_in_cookie())
+            .header("hx-request", "true")
+            .form(&[("value", value)])
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn button_output(&self, text: &str) -> Block {
+        tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            loop {
+                if let Some(run) = self.core.button_run("sh", "tools", "check")
+                    && run.output.as_deref().is_some_and(|out| out.contains(text))
+                {
+                    return run;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn tablet_button_offers_start_and_cancel_before_running_the_latest_script() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.install_button("echo original");
+    let card = s
+        .button_post(&format!("{BUTTON}/run"), "")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(card.contains("Start sh and run"), "{card}");
+    assert!(card.contains("Cancel"));
+    s.button_post(&format!("{BUTTON}/cancel-start"), "")
+        .await
+        .error_for_status()
+        .unwrap();
+    assert!(!s.core.is_running("sh").await);
+    assert!(s.core.button_run("sh", "tools", "check").is_none());
+    s.button_post(&format!("{BUTTON}/run"), "").await;
+    s.install_button("echo latest");
+    s.button_post(&format!("{BUTTON}/start-and-run"), "")
+        .await
+        .error_for_status()
+        .unwrap();
+    let run = s.button_output("latest").await;
+    s.core.stop_session("sh").await;
+    let card = s
+        .button_post(&format!("{BUTTON}/run"), "")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(card.contains("Start sh and run"));
+    let card = s
+        .button_post(&format!("{BUTTON}/cancel-start"), "")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(card.contains("latest"));
+    assert_eq!(
+        s.core.button_run("sh", "tools", "check").unwrap().id,
+        run.id
+    );
+}
+
+#[tokio::test]
+async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
+    let s = server().await;
+    s.core
+        .save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
+        .unwrap();
+    s.core.start_session("sh").await.unwrap();
+    s.install_button("printf 'one: '; read -rs a; echo; echo \"$a\"; printf 'two: '; read -rs b; echo; echo \"$b\"; echo finished");
+    s.button_post(&format!("{BUTTON}/run"), "").await;
+    let id = s.button_output("one:").await.id;
+    let page = s.blocks_page(&s.signed_in_cookie(), "/buttons").await;
+    assert!(page.contains(&format!(r#"method="post" action="{BUTTON}/{id}/input""#)));
+    assert!(
+        page.contains(&format!("{BUTTON}/{id}/input")),
+        "missing button input"
+    );
+    for path in [
+        format!("/b/{id}"),
+        format!("{BUTTON}/bad"),
+        format!("/buttons/x/tools/check/{id}"),
+        format!("/buttons/sh/x/check/{id}"),
+        format!("/buttons/sh/tools/x/{id}"),
+    ] {
+        for action in ["input", "interrupt"] {
+            assert!(
+                s.button_post(&format!("{path}/{action}"), "wrong")
+                    .await
+                    .status()
+                    .is_client_error()
+            );
+        }
+    }
+    let input = format!("{BUTTON}/{id}/input");
+    let script = s._dir.path().join("sessions/sh/tools/check");
+    let source = std::fs::read_to_string(&script).unwrap();
+    std::fs::remove_file(script).unwrap();
+    for (secret, next) in [
+        ("synthetic-first", "two:"),
+        ("synthetic-second", "finished"),
+    ] {
+        let card = s
+            .button_post(&input, secret)
+            .await
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(card.contains("unknown button"));
+        assert!(!card.contains(secret));
+        let out = s.button_output(next).await.output.unwrap();
+        assert!(out.contains("‹hidden input sent›"), "{out}");
+        assert!(out.lines().any(|line| line == "***"), "{out}");
+        assert!(!out.contains("synthetic-"));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while s.core.block(&id).unwrap().state != BlockState::Finished {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let saved = std::fs::read_to_string(s._dir.path().join("buttons.json")).unwrap();
+    assert!(!saved.contains("synthetic-"));
+    let runs: Vec<Block> = serde_json::from_str(&saved).unwrap();
+    let out = runs[0].output.as_deref().unwrap();
+    assert_eq!(out.matches("‹hidden input sent›").count(), 2);
+    assert_eq!(out.lines().filter(|line| *line == "***").count(), 2);
+    assert!(s.core.agents_block_named("check").is_none());
+    assert!(s.core.one_off_blocks_oldest_first().is_empty());
+    let other = s
+        .core
+        .add_my_block("sh", "echo other", "check", "")
+        .unwrap();
+    for action in ["input", "interrupt"] {
+        assert!(
+            s.button_post(&format!("{BUTTON}/{}/{action}", other.id), "wrong")
+                .await
+                .status()
+                .is_client_error()
+        );
+    }
+    s.install_button(&source);
+    s.button_post(&format!("{BUTTON}/run"), "").await;
+    let next = s.button_output("one:").await;
+    assert_ne!(next.id, id);
+    assert!(
+        s.button_post(&input, "stale")
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert!(
+        s.button_post(&format!("{BUTTON}/{id}/interrupt"), "")
+            .await
+            .status()
+            .is_client_error()
+    );
+    s.button_post(&format!("{BUTTON}/{}/interrupt", next.id), "")
+        .await
+        .error_for_status()
+        .unwrap();
 }

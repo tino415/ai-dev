@@ -295,10 +295,16 @@ impl Ui {
     }
 
     async fn screenshot(&self, server: &Server, screen: &str) {
+        self.screenshot_at(server, screen, 1280, 900).await;
+    }
+
+    async fn screenshot_at(&self, server: &Server, screen: &str, width: i64, height: i64) {
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
         std::fs::create_dir_all(&folder).unwrap();
         self.page
-            .execute(SetDeviceMetricsOverrideParams::new(1280, 900, 1.0, false))
+            .execute(SetDeviceMetricsOverrideParams::new(
+                width, height, 1.0, false,
+            ))
             .await
             .unwrap();
         self.replace_text_of_this_run(server).await;
@@ -1670,4 +1676,102 @@ async fn screenshots_of_finder() {
     )
     .await;
     ui.screenshot(&server, "finder").await;
+}
+
+async fn open_stopped_button(ui: &Ui, server: &Server) {
+    ui.open(&server.url("/sessions")).await;
+    ui.submit("#new form[action=\"/sessions\"]", &[("name", "sh")])
+        .await;
+    ui.wait_until(
+        "session saved",
+        "document.querySelector('form[action=\"/sessions/sh/start\"]')",
+    )
+    .await;
+    let folder = server.dir.path().join("sessions/sh/tools");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("login"), "# Check access to the test account\nprintf 'Password: '; read -rs pass; echo; echo \"$pass\"; printf 'Code: '; read -rs code; echo; echo \"$code\"; echo complete").unwrap();
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(768, 1024, 1.0, false))
+        .await
+        .unwrap();
+    ui.open(&server.url("/buttons#button-sh~tools~login")).await;
+    ui.eval::<bool>("window.neverReloaded = true").await;
+    ui.click("article button.primary").await;
+    ui.wait_until("start confirmation", "document.querySelector('.stopped')")
+        .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn screenshots_of_tablet_buttons() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (server, ui) = signed_in().await;
+    open_stopped_button(&ui, &server).await;
+    ui.screenshot_at(&server, "buttons-stopped", 768, 1024)
+        .await;
+    ui.click("button[hx-post$='/start-and-run']").await;
+    ui.wait_until(
+        "password prompt",
+        "document.querySelector('pre.out')?.textContent.includes('Password:')",
+    )
+    .await;
+    ui.type_into("article input[type=password]", "example")
+        .await;
+    ui.screenshot_at(&server, "buttons-running", 768, 1024)
+        .await;
+}
+
+#[tokio::test]
+async fn tablet_button_keeps_focus_across_polls_and_accepts_two_answers_and_interrupt() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (server, ui) = signed_in().await;
+    open_stopped_button(&ui, &server).await;
+    ui.click("article button.no").await;
+    ui.wait_until("cancel", "!document.querySelector('.stopped')")
+        .await;
+    ui.click("article button.primary").await;
+    ui.click("button[hx-post$='/start-and-run']").await;
+    ui.wait_until(
+        "password prompt",
+        "document.querySelector('pre.out')?.textContent.includes('Password:')",
+    )
+    .await;
+    let field = "article input[type=password]";
+    ui.type_into(field, "fake").await;
+    ui.eval::<bool>(
+        "window.polls = 0; document.addEventListener('htmx:afterSwap', () => window.polls++); true",
+    )
+    .await;
+    ui.wait_until("two output updates", "window.polls >= 2")
+        .await;
+    assert!(
+        ui.eval::<bool>("document.activeElement.type === 'password'")
+            .await
+    );
+    assert_eq!(ui.value(field).await, "fake");
+    ui.type_at_end(field, "-password").await;
+    ui.click("article button[type=submit]").await;
+    ui.wait_until(
+        "second prompt",
+        "document.querySelector('pre.out')?.textContent.includes('Code:')",
+    )
+    .await;
+    assert_eq!(ui.value(field).await, "");
+    assert!(!ui.text("article").await.contains("fake-password"));
+    ui.type_into(field, "fake-code").await;
+    ui.click("article button[type=submit]").await;
+    ui.wait_until("finished", "document.querySelector('pre.out')?.textContent.includes('complete') && !document.querySelector('article input')").await;
+    let out = ui.text("pre.out").await;
+    assert_eq!(out.matches("‹hidden input sent›").count(), 2);
+    assert_eq!(out.matches("***").count(), 2);
+    assert!(!out.contains("fake-"));
+    ui.click("article button.primary").await;
+    ui.wait_until("new prompt", "document.querySelector('pre.out')?.textContent.includes('Password:') && document.querySelector('article input')").await;
+    ui.click("article button.no").await;
+    ui.wait_until("interrupted", "!document.querySelector('article input') && document.querySelector('article button.primary')").await;
+    assert_never_reloaded(&ui).await;
 }

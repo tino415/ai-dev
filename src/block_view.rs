@@ -314,12 +314,15 @@ fn hidden_input_form(block: &Block) -> String {
     if block.state != BlockState::Running {
         return String::new();
     }
+    hidden_input_actions(&format!("/b/{}", block.id))
+}
+
+pub(crate) fn hidden_input_actions(path: &str) -> String {
     format!(
-        "<form class=\"actions decide\" hx-post=\"/b/{id}/input\" autocomplete=\"off\">\
+        "<form class=\"actions decide\" method=\"post\" action=\"{path}/input\" hx-post=\"{path}/input\" autocomplete=\"off\">\
 <input type=\"password\" name=\"value\" placeholder=\"hidden input, such as a password\" autocomplete=\"off\" required>\
 <button type=\"submit\" data-working=\"Sending…\">Send</button>\
-<button class=\"no\" type=\"button\" hx-post=\"/b/{id}/interrupt\" hx-params=\"none\" data-working=\"Interrupting…\">Interrupt</button></form>",
-        id = block.id
+<button class=\"no\" type=\"button\" hx-post=\"{path}/interrupt\" hx-params=\"none\" data-working=\"Interrupting…\">Interrupt</button></form>"
     )
 }
 
@@ -332,12 +335,15 @@ fn session_stopped_line(block: &Block) -> String {
     } else {
         ""
     };
+    stopped_actions(&block.session, &format!("/b/{}", block.id), release)
+}
+
+pub(crate) fn stopped_actions(session: &str, path: &str, release: &str) -> String {
     format!(
         "<div class=\"why stopped decide\">Session {session} is not running{release}</div>\
-<div class=\"actions decide\"><button class=\"primary\" hx-post=\"/b/{id}/start-and-run\" data-working=\"Starting…\">Start {session} and run</button>\
-<button class=\"no\" hx-post=\"/b/{id}/cancel-start\" data-working=\"…\">Cancel</button></div>",
-        session = esc(&block.session),
-        id = block.id,
+<div class=\"actions decide\"><button class=\"primary\" hx-post=\"{path}/start-and-run\" data-working=\"Starting…\">Start {session} and run</button>\
+<button class=\"no\" hx-post=\"{path}/cancel-start\" data-working=\"…\">Cancel</button></div>",
+        session = esc(session),
     )
 }
 
