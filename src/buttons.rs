@@ -6,7 +6,7 @@ use crate::core::{Core, Result, valid_name};
 use crate::highlight::{Language, code_html};
 use crate::html::esc;
 use crate::model::{Block, BlockState};
-use crate::sessions::{self, Contents, SETUP, START, TYPE};
+use crate::sessions::{self, Contents};
 
 pub struct Button {
     pub session: String,
@@ -22,26 +22,15 @@ pub fn list(core: &Core) -> Result<Vec<Button>> {
     let mut buttons = Vec::new();
     for folder in sessions::list(&root) {
         let session = folder.name;
-        let path = root.join(&session);
-        let entries = sessions::visible_entries(&path);
-        let groups: Vec<&PathBuf> = entries.iter().filter(|p| p.is_dir()).collect();
+        let entries = sessions::entries(&root.join(&session));
         if let Contents::CannotStart(reason) = folder.contents {
-            if !groups.is_empty() {
+            if !entries.is_empty() {
                 buttons.push(problem(&session, "", reason));
             }
             continue;
         }
-        for stray in entries.iter().filter(|p| !p.is_dir()) {
-            let file = file_name(stray);
-            if ![TYPE, START, SETUP].contains(&file.as_str()) {
-                buttons.push(problem(
-                    &session,
-                    "",
-                    format!("sessions/{session}/{file}: a button goes in a group folder"),
-                ));
-            }
-        }
-        for group_path in groups {
+        buttons.extend(file_buttons(&session, "", &entries.files));
+        for group_path in &entries.groups {
             let group = file_name(group_path);
             if !valid_name(&group) {
                 buttons.push(problem(
@@ -58,49 +47,77 @@ pub fn list(core: &Core) -> Result<Vec<Button>> {
 }
 
 fn group_buttons(session: &str, group: &str, folder: &Path) -> Vec<Button> {
-    let files = sessions::visible_entries(folder);
-    let mut buttons = Vec::new();
-    for path in &files {
-        let file = file_name(path);
-        if path.is_dir() {
-            buttons.push(problem(
+    let nested = sessions::visible_entries(folder)
+        .into_iter()
+        .filter(|path| path.is_dir())
+        .map(|path| {
+            problem(
                 session,
                 group,
-                format!("sessions/{session}/{group}/{file}/: a group holds files, not folders"),
-            ));
-            continue;
-        }
-        let name = file.split('.').next().unwrap();
-        let script = fs::read_to_string(path);
-        let error = if !valid_name(name) {
-            Some(format!("{file} is not a valid block name"))
-        } else if files.iter().any(|other| {
-            other != path && other.is_file() && file_name(other).split('.').next() == Some(name)
-        }) {
-            Some(format!(
-                "more than one file named {name} before the first dot"
-            ))
-        } else {
-            script.as_ref().err().map(|e| format!("{file}: {e}"))
-        };
-        let script = script.unwrap_or_default();
-        let description = script
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix('#'))
-            .unwrap_or_default()
-            .trim()
-            .to_owned();
-        buttons.push(Button {
-            session: session.into(),
-            group: group.into(),
-            name: name.into(),
-            script,
-            description,
-            error,
+                format!(
+                    "sessions/{session}/{group}/{}/: a group holds files, not folders",
+                    file_name(&path)
+                ),
+            )
         });
-    }
+    let mut buttons = file_buttons(session, group, &sessions::button_files(folder));
+    buttons.extend(nested);
     buttons
+}
+
+fn file_buttons(session: &str, group: &str, files: &[PathBuf]) -> Vec<Button> {
+    files
+        .iter()
+        .map(|path| {
+            let file = file_name(path);
+            let name = file.split('.').next().unwrap();
+            let script = fs::read_to_string(path);
+            let error = if !valid_name(name) {
+                Some(format!("{file} is not a valid block name"))
+            } else if files
+                .iter()
+                .any(|other| other != path && file_name(other).split('.').next() == Some(name))
+            {
+                Some(format!(
+                    "more than one file named {name} before the first dot"
+                ))
+            } else {
+                script.as_ref().err().map(|e| format!("{file}: {e}"))
+            };
+            let script = script.unwrap_or_default();
+            let description = script
+                .lines()
+                .next()
+                .and_then(|line| line.strip_prefix('#'))
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            Button {
+                session: session.into(),
+                group: group.into(),
+                name: name.into(),
+                script,
+                description,
+                error,
+            }
+        })
+        .collect()
+}
+
+pub fn path(session: &str, group: &str, name: &str) -> String {
+    if group.is_empty() {
+        format!("/buttons/{session}/{name}")
+    } else {
+        format!("/buttons/{session}/{group}/{name}")
+    }
+}
+
+pub fn element_id(session: &str, group: &str, name: &str) -> String {
+    if group.is_empty() {
+        format!("button-{session}~{name}")
+    } else {
+        format!("button-{session}~{group}~{name}")
+    }
 }
 
 fn problem(session: &str, group: &str, error: String) -> Button {
@@ -140,7 +157,7 @@ pub fn render(core: &Core) -> Result<String> {
     }
     if html.is_empty() {
         html.push_str(
-            "No buttons yet. A file in sessions/&lt;session&gt;/&lt;group&gt;/ is a button of that session.",
+            "No buttons yet. Put a file in sessions/&lt;session&gt;/ or in a group folder inside it.",
         )
     }
     Ok(html)
@@ -170,8 +187,8 @@ pub fn card(core: &Core, button: &Button, stopped: bool, error: Option<&str>) ->
     let script_label = language
         .map(|language| format!(" <span class=\"lang\">· {}</span>", language.label()))
         .unwrap_or_default();
-    let path = format!("/buttons/{session}/{group}/{name}");
-    let id = format!("button-{session}~{group}~{name}");
+    let path = path(session, group, name);
+    let id = element_id(session, group, name);
     let (action, confirmation) = match run.as_ref() {
         Some(b) if matches!(b.state, BlockState::Queued | BlockState::Running) => {
             (format!("{:?}…", b.state), String::new())

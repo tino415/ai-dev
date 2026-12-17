@@ -51,27 +51,8 @@ pub fn router(app: App) -> Router {
         .route("/", get(home))
         .route("/find", get(finder_rows))
         .route("/buttons", get(buttons_page))
-        .route("/buttons/{session}/{group}/{name}/run", post(run_button))
-        .route(
-            "/buttons/{session}/{group}/{name}/start-and-run",
-            post(start_button),
-        )
-        .route(
-            "/buttons/{session}/{group}/{name}/cancel-start",
-            post(cancel_button),
-        )
-        .route(
-            "/buttons/{session}/{group}/{name}/status",
-            get(button_status),
-        )
-        .route(
-            "/buttons/{session}/{group}/{name}/{id}/input",
-            post(button_input),
-        )
-        .route(
-            "/buttons/{session}/{group}/{name}/{id}/interrupt",
-            post(button_interrupt),
-        )
+        .merge(button_routes("/buttons/{session}/{name}"))
+        .merge(button_routes("/buttons/{session}/{group}/{name}"))
         .route("/one-off", get(|| async { Redirect::to("/") }))
         .route("/events", get(events))
         .route("/new", get(new_block).post(add_block))
@@ -152,6 +133,19 @@ pub fn router(app: App) -> Router {
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
         .with_state(app)
+}
+
+fn button_routes(button: &str) -> Router<App> {
+    Router::new()
+        .route(&format!("{button}/run"), post(run_button))
+        .route(&format!("{button}/start-and-run"), post(start_button))
+        .route(&format!("{button}/cancel-start"), post(cancel_button))
+        .route(&format!("{button}/status"), get(button_status))
+        .route(&format!("{button}/{{id}}/input"), post(button_input))
+        .route(
+            &format!("{button}/{{id}}/interrupt"),
+            post(button_interrupt),
+        )
 }
 
 const PUBLIC_PATHS: [&str; 6] = [
@@ -654,6 +648,7 @@ fn folder_line(folder: &Folder) -> String {
 fn groups_and_buttons(groups: usize, buttons: usize) -> String {
     match (groups, buttons) {
         (0, 0) => "no buttons".into(),
+        (0, buttons) => counted(buttons, "button"),
         (groups, 0) => format!("{}, no buttons", counted(groups, "group")),
         (groups, buttons) => format!(
             "{}, {}",
@@ -1201,7 +1196,7 @@ async fn finder_rows(State(app): State<App>) -> Json<Value> {
         .filter(|button| button.error.is_none())
         .map(|button| {
             json!({
-                "href": format!("/buttons#button-{}~{}~{}", button.session, button.group, button.name),
+                "href": format!("/buttons#{}", buttons::element_id(&button.session, &button.group, &button.name)),
                 "name": button.name,
                 "session": button.session,
                 "kind": "button",
@@ -1220,6 +1215,7 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
 #[derive(Deserialize)]
 struct ButtonPath {
     session: String,
+    #[serde(default)]
     group: String,
     name: String,
 }
@@ -1231,10 +1227,8 @@ impl ButtonPath {
             Err(reason) => {
                 let Some(run) = self.run(core) else {
                     return Ok(Html(format!(
-                        r#"<article class="panel" id="button-{}~{}~{}"><strong>{}</strong><p class="err">{}</p></article>"#,
-                        esc(&self.session),
-                        esc(&self.group),
-                        esc(&self.name),
+                        r#"<article class="panel" id="{}"><strong>{}</strong><p class="err">{}</p></article>"#,
+                        esc(&buttons::element_id(&self.session, &self.group, &self.name)),
                         esc(&self.name),
                         esc(&reason)
                     )));
@@ -1337,18 +1331,32 @@ async fn button_status(
         .into_response())
 }
 
-type ButtonRunPath = Path<(String, String, String, String)>;
+#[derive(Deserialize)]
+struct ButtonRunPath {
+    session: String,
+    #[serde(default)]
+    group: String,
+    name: String,
+    id: String,
+}
+
+impl ButtonRunPath {
+    fn split(self) -> (ButtonPath, String) {
+        let button = ButtonPath {
+            session: self.session,
+            group: self.group,
+            name: self.name,
+        };
+        (button, self.id)
+    }
+}
 
 async fn button_input(
     State(app): State<App>,
-    Path((session, group, name, id)): ButtonRunPath,
+    Path(run): Path<ButtonRunPath>,
     Form(form): Form<HiddenInputForm>,
 ) -> Result<Html<String>, Fail> {
-    let path = ButtonPath {
-        session,
-        group,
-        name,
-    };
+    let (path, id) = run.split();
     path.require_running(&app.core, &id)?;
     app.core
         .send_hidden_input(&id, &form.value)
@@ -1359,13 +1367,9 @@ async fn button_input(
 
 async fn button_interrupt(
     State(app): State<App>,
-    Path((session, group, name, id)): ButtonRunPath,
+    Path(run): Path<ButtonRunPath>,
 ) -> Result<Html<String>, Fail> {
-    let path = ButtonPath {
-        session,
-        group,
-        name,
-    };
+    let (path, id) = run.split();
     path.require_running(&app.core, &id)?;
     app.core.interrupt_block(&id).await.map_err(bad)?;
     path.card(&app.core, false, None)

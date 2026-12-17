@@ -1291,7 +1291,7 @@ fn buttons_explain_empty_and_invalid_folders() {
     let h = harness();
     assert_eq!(
         ai_dev::buttons::render(&h.core).unwrap(),
-        "No buttons yet. A file in sessions/&lt;session&gt;/&lt;group&gt;/ is a button of that session."
+        "No buttons yet. Put a file in sessions/&lt;session&gt;/ or in a group folder inside it."
     );
     let sessions = h.dir.path().join("sessions");
     std::fs::create_dir_all(sessions.join("k8s/tools")).unwrap();
@@ -1300,12 +1300,12 @@ fn buttons_explain_empty_and_invalid_folders() {
     h.core
         .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
         .unwrap();
-    std::fs::write(sessions.join("sh/notes.sh"), "echo no").unwrap();
+    std::fs::write(sessions.join("sh/bad name.sh"), "echo no").unwrap();
     std::fs::create_dir_all(sessions.join("sh/tools/old")).unwrap();
     std::fs::write(sessions.join("sh/tools/invalid name"), "echo no").unwrap();
     let page = ai_dev::buttons::render(&h.core).unwrap();
     assert!(page.contains("sessions/k8s/type says “zsh”, not bash, iex, psql or mysql"));
-    assert!(page.contains("sessions/sh/notes.sh: a button goes in a group folder"));
+    assert!(page.contains("bad name.sh is not a valid block name"));
     assert!(page.contains("sessions/sh/tools/old/: a group holds files, not folders"));
     assert!(page.contains("invalid name is not a valid block name"));
     assert!(!page.contains("<button"));
@@ -1347,6 +1347,138 @@ fn buttons_show_a_heading_per_session_and_a_subheading_per_group_in_name_order()
     let page = ai_dev::buttons::render(&h.core).unwrap();
     assert!(page.contains("<h2>sh</h2><h3>release</h3>"));
     assert!(page.contains("action=\"/buttons/sh/system/ship/run\""));
+}
+
+#[test]
+fn scripts_beside_the_session_files_are_buttons_without_a_group() {
+    let h = harness();
+    let folder = h.dir.path().join("sessions/dev");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash\n").unwrap();
+    std::fs::write(folder.join("start"), "bash --norc\n").unwrap();
+    std::fs::write(folder.join("setup"), "cd /srv\n").unwrap();
+    let names: Vec<String> = (1..=17).map(|n| format!("script-{n:02}")).collect();
+    for name in &names {
+        std::fs::write(folder.join(format!("{name}.sh")), "# Synthetic\necho hi\n").unwrap();
+    }
+    let listed = ai_dev::buttons::list(&h.core).unwrap();
+    assert_eq!(
+        listed.iter().map(|b| b.name.clone()).collect::<Vec<_>>(),
+        names
+    );
+    assert!(
+        listed
+            .iter()
+            .all(|b| b.group.is_empty() && b.error.is_none())
+    );
+    let page = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(!page.contains("<h3>"));
+    assert!(page.contains("<h2>dev</h2><article class=\"panel\" id=\"button-dev~script-01\""));
+    assert!(page.contains("action=\"/buttons/dev/script-17/run\""));
+    for metadata in ["type", "start", "setup"] {
+        assert!(ai_dev::buttons::find(&h.core, "dev", "", metadata).is_err());
+    }
+}
+
+#[test]
+fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
+    let h = harness();
+    h.core
+        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
+        .unwrap();
+    let sessions = h.dir.path().join("sessions");
+    let folder = sessions.join("sh");
+    std::fs::create_dir_all(folder.join("tools/nested")).unwrap();
+    std::fs::write(folder.join("tools/hello"), "echo grouped").unwrap();
+    for file in [
+        "zz-last",
+        "hello",
+        "start.sh",
+        "deploy",
+        "deploy.sh",
+        ".env",
+    ] {
+        std::fs::write(folder.join(file), "echo direct").unwrap();
+    }
+    let listed: Vec<(String, String, bool)> = ai_dev::buttons::list(&h.core)
+        .unwrap()
+        .into_iter()
+        .map(|b| (b.group, b.name, b.error.is_none()))
+        .collect();
+    let expected = [
+        ("", "deploy", false),
+        ("", "deploy", false),
+        ("", "hello", true),
+        ("", "start", true),
+        ("", "zz-last", true),
+        ("tools", "hello", true),
+        ("tools", "", false),
+    ];
+    assert_eq!(
+        listed,
+        expected.map(|(g, n, ok)| (g.to_string(), n.to_string(), ok))
+    );
+    let page = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(page.contains("more than one file named deploy before the first dot"));
+    assert!(page.contains("sessions/sh/tools/nested/: a group holds files, not folders"));
+    assert!(!page.contains(".env"));
+    assert_eq!(
+        ai_dev::buttons::find(&h.core, "sh", "", "start")
+            .unwrap()
+            .script,
+        "echo direct"
+    );
+    assert!(ai_dev::buttons::find(&h.core, "sh", "", "deploy").is_err());
+
+    std::fs::create_dir_all(sessions.join("k8s")).unwrap();
+    std::fs::write(sessions.join("k8s/type"), "zsh\n").unwrap();
+    std::fs::write(sessions.join("k8s/pods"), "kubectl get pods").unwrap();
+    let page = ai_dev::buttons::render(&h.core).unwrap();
+    assert!(page.contains(
+        "<h2>k8s</h2><p class=err>sessions/k8s/type says “zsh”, not bash, iex, psql or mysql</p>"
+    ));
+    assert!(ai_dev::buttons::find(&h.core, "k8s", "", "pods").is_err());
+}
+
+#[tokio::test]
+async fn a_direct_button_and_a_grouped_one_of_the_same_name_keep_their_own_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = harness();
+    bash_session(&h.core, "sh").await;
+    let folder = h.dir.path().join("sessions/sh");
+    std::fs::create_dir(folder.join("tools")).unwrap();
+    std::fs::write(folder.join("tools/hello"), "echo grouped").unwrap();
+    std::fs::write(folder.join("hello.sh"), "echo direct").unwrap();
+    let run = |group: &'static str| {
+        let core = h.core.clone();
+        async move {
+            core.run_button("sh", group, "hello")
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    };
+    let grouped = run("tools").await;
+    wait_for(&h.core, &grouped, BlockState::Finished).await;
+    std::fs::write(folder.join("hello.sh"), "echo edited").unwrap();
+    let direct = run("").await;
+    wait_for(&h.core, &direct, BlockState::Finished).await;
+    let reopened = Core::open(h.dir.path(), h.core.origin(), &h.socket).unwrap();
+    let output = |group| {
+        reopened
+            .button_run("sh", group, "hello")
+            .unwrap()
+            .output
+            .unwrap()
+    };
+    assert_eq!(output(""), "edited");
+    assert_eq!(output("tools"), "grouped");
+    assert!(reopened.one_off_blocks_oldest_first().is_empty());
+    let saved = h.dir.path().join("buttons.json");
+    assert_eq!(
+        saved.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }
 
 fn set_profile(core: &Core, profile: &str) {

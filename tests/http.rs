@@ -185,6 +185,11 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/buttons/sh/tools/check/cancel-start",
         "/buttons/sh/tools/check/x/input",
         "/buttons/sh/tools/check/x/interrupt",
+        "/buttons/sh/check/run",
+        "/buttons/sh/check/start-and-run",
+        "/buttons/sh/check/cancel-start",
+        "/buttons/sh/check/x/input",
+        "/buttons/sh/check/x/interrupt",
         "/sessions/x/start",
     ] {
         let response = s
@@ -965,6 +970,141 @@ async fn deleting_a_session_asks_with_its_button_count_and_removes_its_folder() 
     assert_eq!(deleted.status().as_u16(), 303);
     assert!(!s._dir.path().join("sessions/prod-db").exists());
     assert!(s.core.session("prod-db").is_none());
+}
+
+#[tokio::test]
+async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_without_a_group() {
+    let s = server().await;
+    let cookie = s.signed_in_cookie();
+    let folder = s._dir.path().join("sessions/dev");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash\n").unwrap();
+    std::fs::write(folder.join("start"), "bash --norc\n").unwrap();
+    std::fs::write(folder.join("setup"), "cd /\n").unwrap();
+    let names: Vec<String> = (1..=17).map(|n| format!("script-{n:02}")).collect();
+    for name in &names {
+        std::fs::write(folder.join(name), "echo hi\n").unwrap();
+    }
+    std::fs::write(folder.join("bad name"), "echo no\n").unwrap();
+
+    let sessions = s.blocks_page(&cookie, "/sessions").await;
+    assert!(sessions.contains("files in sessions/dev/ · 18 buttons"));
+    std::fs::remove_file(folder.join("bad name")).unwrap();
+    let sessions = s.blocks_page(&cookie, "/sessions").await;
+    assert!(sessions.contains("files in sessions/dev/ · 17 buttons"));
+    assert!(
+        sessions
+            .contains("hx-confirm=\"Delete dev? This removes sessions/dev/ with its 17 buttons.\"")
+    );
+
+    let page = s.blocks_page(&cookie, "/buttons").await;
+    assert!(!page.contains("<h3>"));
+    let rows: Value = s
+        .client
+        .get(format!("{}/find", s.base))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let hrefs: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["href"].as_str().unwrap())
+        .collect();
+    let expected: Vec<String> = names
+        .iter()
+        .map(|name| format!("/buttons#button-dev~{name}"))
+        .collect();
+    assert_eq!(hrefs, expected);
+    for name in &names {
+        assert!(page.contains(&format!("id=\"button-dev~{name}\"")));
+    }
+
+    let card = s
+        .button_post("/buttons/dev/script-01/run", "")
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(card.contains("id=\"button-dev~script-01\""), "{card}");
+    assert!(card.contains("Start dev and run"), "{card}");
+    std::fs::write(folder.join("bad name"), "echo no\n").unwrap();
+    for rejected in ["type", "start", "setup", "bad%20name"] {
+        for action in ["run", "start-and-run"] {
+            let card = s
+                .button_post(&format!("/buttons/dev/{rejected}/{action}"), "")
+                .await
+                .text()
+                .await
+                .unwrap();
+            assert!(card.contains("class=\"err\""), "{rejected}: {card}");
+            assert!(!card.contains("<button"), "{rejected}: {card}");
+        }
+    }
+    assert!(!s.core.is_running("dev").await);
+}
+
+#[tokio::test]
+async fn a_direct_button_runs_beside_a_grouped_one_of_the_same_name() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.core.start_session("sh").await.unwrap();
+    s.install_button("echo grouped");
+    std::fs::write(s.session_file("sh", "check.sh"), "echo direct").unwrap();
+    let card = s
+        .button_post("/buttons/sh/check/run", "")
+        .await
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(card.contains("id=\"button-sh~check\""), "{card}");
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while s
+            .core
+            .button_run("sh", "", "check")
+            .and_then(|run| run.output)
+            .is_none_or(|out| !out.contains("direct"))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let run = s.core.button_run("sh", "", "check").unwrap();
+    let status = s
+        .client
+        .get(format!(
+            "{}/buttons/sh/check/status?id={}&state=running",
+            s.base, run.id
+        ))
+        .header("cookie", s.signed_in_cookie())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(status.contains("id=\"button-sh~check\""), "{status}");
+    assert!(s.core.button_run("sh", "tools", "check").is_none());
+    s.button_post(&format!("{BUTTON}/run"), "").await;
+    assert_eq!(
+        s.button_output("grouped").await.group.as_deref(),
+        Some("tools")
+    );
+    assert_eq!(
+        s.core
+            .button_run("sh", "", "check")
+            .unwrap()
+            .output
+            .as_deref(),
+        Some("direct")
+    );
 }
 
 #[tokio::test]
