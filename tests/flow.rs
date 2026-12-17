@@ -1388,7 +1388,7 @@ fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
         .unwrap();
     let sessions = h.dir.path().join("sessions");
     let folder = sessions.join("sh");
-    std::fs::create_dir_all(folder.join("tools/nested")).unwrap();
+    std::fs::create_dir_all(folder.join("tools/archive")).unwrap();
     std::fs::write(folder.join("tools/hello"), "echo grouped").unwrap();
     for file in [
         "zz-last",
@@ -1400,6 +1400,12 @@ fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
     ] {
         std::fs::write(folder.join(file), "echo direct").unwrap();
     }
+    std::os::unix::fs::symlink(folder.join("gone"), folder.join("zz-last.old")).unwrap();
+    let fifo = std::process::Command::new("mkfifo")
+        .arg(folder.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(fifo.success());
     let listed: Vec<(String, String, bool)> = ai_dev::buttons::list(&h.core)
         .unwrap()
         .into_iter()
@@ -1409,10 +1415,12 @@ fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
         ("", "deploy", false),
         ("", "deploy", false),
         ("", "hello", true),
+        ("", "pipe", false),
         ("", "start", true),
         ("", "zz-last", true),
-        ("tools", "hello", true),
+        ("", "zz-last", false),
         ("tools", "", false),
+        ("tools", "hello", true),
     ];
     assert_eq!(
         listed,
@@ -1420,8 +1428,9 @@ fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
     );
     let page = ai_dev::buttons::render(&h.core).unwrap();
     assert!(page.contains("more than one file named deploy before the first dot"));
-    assert!(page.contains("sessions/sh/tools/nested/: a group holds files, not folders"));
+    assert!(page.contains("sessions/sh/tools/archive/: a group holds files, not folders"));
     assert!(!page.contains(".env"));
+    assert!(page.contains("pipe: not a regular file"));
     assert_eq!(
         ai_dev::buttons::find(&h.core, "sh", "", "start")
             .unwrap()

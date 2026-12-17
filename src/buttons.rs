@@ -47,22 +47,26 @@ pub fn list(core: &Core) -> Result<Vec<Button>> {
 }
 
 fn group_buttons(session: &str, group: &str, folder: &Path) -> Vec<Button> {
-    let nested = sessions::visible_entries(folder)
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .map(|path| {
-            problem(
-                session,
-                group,
-                format!(
-                    "sessions/{session}/{group}/{}/: a group holds files, not folders",
-                    file_name(&path)
-                ),
-            )
-        });
-    let mut buttons = file_buttons(session, group, &sessions::button_files(folder));
-    buttons.extend(nested);
-    buttons
+    let entries = sessions::visible_entries(folder);
+    let files: Vec<PathBuf> = entries.iter().filter(|p| !p.is_dir()).cloned().collect();
+    let mut files = file_buttons(session, group, &files).into_iter();
+    entries
+        .iter()
+        .filter_map(|path| {
+            if path.is_dir() {
+                Some(problem(
+                    session,
+                    group,
+                    format!(
+                        "sessions/{session}/{group}/{}/: a group holds files, not folders",
+                        file_name(path)
+                    ),
+                ))
+            } else {
+                files.next()
+            }
+        })
+        .collect()
 }
 
 fn file_buttons(session: &str, group: &str, files: &[PathBuf]) -> Vec<Button> {
@@ -71,13 +75,12 @@ fn file_buttons(session: &str, group: &str, files: &[PathBuf]) -> Vec<Button> {
         .map(|path| {
             let file = file_name(path);
             let name = file.split('.').next().unwrap();
-            let script = fs::read_to_string(path);
+            let script = read_script(path);
             let error = if !valid_name(name) {
                 Some(format!("{file} is not a valid block name"))
-            } else if files
-                .iter()
-                .any(|other| other != path && file_name(other).split('.').next() == Some(name))
-            {
+            } else if files.iter().any(|other| {
+                other != path && other.is_file() && file_name(other).split('.').next() == Some(name)
+            }) {
                 Some(format!(
                     "more than one file named {name} before the first dot"
                 ))
@@ -118,6 +121,13 @@ pub fn element_id(session: &str, group: &str, name: &str) -> String {
     } else {
         format!("button-{session}~{group}~{name}")
     }
+}
+
+fn read_script(path: &Path) -> std::result::Result<String, String> {
+    if !path.is_file() {
+        return Err("not a regular file".into());
+    }
+    fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
 fn problem(session: &str, group: &str, error: String) -> Button {
