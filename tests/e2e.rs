@@ -890,6 +890,40 @@ async fn on_android_each_letter_of_a_word_reaches_the_terminal_while_the_keyboar
     .await;
 }
 
+#[tokio::test]
+async fn on_android_a_key_of_a_hardware_keyboard_reaches_the_terminal_once() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetUserAgentOverrideParams::new(ANDROID_CHROME))
+        .await
+        .unwrap();
+
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until(
+        "the terminal connected",
+        "document.getElementById('terminal').dataset.state === 'connected'",
+    )
+    .await;
+    ui.click(".xterm").await;
+    ui.page
+        .find_element(".xterm-helper-textarea")
+        .await
+        .unwrap()
+        .type_str("xy")
+        .await
+        .unwrap();
+
+    ui.wait_until(
+        "xy after the prompt",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ xy'))",
+    )
+    .await;
+}
+
 const ANDROID_CHROME: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 

@@ -5,7 +5,7 @@
   const keys = byId('keys');
   const encoder = new TextEncoder();
   const RESIZE_SETTLE_MS = 150;
-  const ANDROID = /Android/i.test(navigator.userAgent);
+  const ANDROID = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
   const DEL = '\x7f';
   const ANDROID_KEYDOWN = 229;
   const SEQUENCES = {
@@ -98,39 +98,45 @@
   }
 
   function typeEachLetterWhileTheKeyboardComposes() {
-    let sentOfComposition = null;
-    const fromTheKeyboard = event => event.target === term.textarea;
+    const keyboard = term.textarea;
+    let sent = keyboard.value;
+    let composing = false;
+    let lastKeyCode = null;
     const beforeXterm = (name, handle) => screen.addEventListener(name, event => {
-      if (fromTheKeyboard(event)) handle(event);
+      if (event.target === keyboard) handle(event);
     }, true);
-    const takeFromXterm = (name, handle) => beforeXterm(name, event => {
-      event.stopPropagation();
-      handle(event);
-    });
 
     beforeXterm('keydown', event => {
-      if (event.keyCode === ANDROID_KEYDOWN) event.stopPropagation();
+      lastKeyCode = event.keyCode;
+      if (event.keyCode !== ANDROID_KEYDOWN) return;
+      event.stopPropagation();
+      sent = keyboard.value;
     });
-    takeFromXterm('compositionstart', event => { sentOfComposition = event.data ?? ''; });
-    takeFromXterm('compositionupdate', () => {});
-    takeFromXterm('input', event => {
-      if (sentOfComposition !== null) sendCompositionChange(event.data ?? '');
-      else if (event.inputType === 'insertText' && event.data) type(event.data);
-      else if (event.inputType === 'deleteContentBackward') type(DEL);
+    beforeXterm('compositionstart', event => {
+      event.stopPropagation();
+      composing = true;
+      sent = keyboard.value;
     });
-    takeFromXterm('compositionend', event => {
-      sendCompositionChange(event.data ?? '');
-      sentOfComposition = null;
+    beforeXterm('compositionupdate', event => event.stopPropagation());
+    beforeXterm('input', event => {
+      if (!composing && lastKeyCode !== ANDROID_KEYDOWN) return;
+      event.stopPropagation();
+      sendWhatTheKeyboardChanged();
+    });
+    beforeXterm('compositionend', event => {
+      event.stopPropagation();
+      composing = false;
+      sendWhatTheKeyboardChanged();
     });
 
-    function sendCompositionChange(composed) {
-      const delta = compositionDelta(sentOfComposition, composed);
-      if (delta) type(delta);
-      sentOfComposition = composed;
+    function sendWhatTheKeyboardChanged() {
+      const typed = keystrokesFrom(sent, keyboard.value);
+      sent = keyboard.value;
+      if (typed) term.input(typed, true);
     }
   }
 
-  function compositionDelta(sent, current) {
+  function keystrokesFrom(sent, current) {
     const was = [...sent];
     const now = [...current];
     let kept = 0;
