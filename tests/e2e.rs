@@ -3,8 +3,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use chromiumoxide::cdp::browser_protocol::emulation::SetDeviceMetricsOverrideParams;
-use chromiumoxide::cdp::browser_protocol::input::{DispatchKeyEventParams, DispatchKeyEventType};
+use chromiumoxide::cdp::browser_protocol::emulation::{
+    SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
+};
+use chromiumoxide::cdp::browser_protocol::input::{
+    DispatchKeyEventParams, DispatchKeyEventType, ImeSetCompositionParams,
+};
 use chromiumoxide::cdp::browser_protocol::web_authn::{
     AddVirtualAuthenticatorParams, AuthenticatorProtocol, AuthenticatorTransport, EnableParams,
     VirtualAuthenticatorOptions,
@@ -842,6 +846,52 @@ async fn typing_into_the_page_terminal_runs_in_the_session_and_its_output_shows_
     )
     .await;
 }
+
+#[tokio::test]
+async fn on_android_each_letter_of_a_word_reaches_the_terminal_while_the_keyboard_composes_it() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetUserAgentOverrideParams::new(ANDROID_CHROME))
+        .await
+        .unwrap();
+
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until(
+        "the terminal connected",
+        "document.getElementById('terminal').dataset.state === 'connected'",
+    )
+    .await;
+    ui.click(".xterm").await;
+    for composed in ["h", "he", "hel"] {
+        let letters = composed.len() as i64;
+        ui.page
+            .execute(ImeSetCompositionParams::new(composed, letters, letters))
+            .await
+            .unwrap();
+    }
+
+    ui.wait_until(
+        "hel after the prompt while the word is still composed",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ hel'))",
+    )
+    .await;
+    ui.page
+        .execute(ImeSetCompositionParams::new("he", 2, 2))
+        .await
+        .unwrap();
+    ui.wait_until(
+        "the letter the keyboard took back erased",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ he'))",
+    )
+    .await;
+}
+
+const ANDROID_CHROME: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
 #[tokio::test]
 async fn on_a_phone_the_key_row_sits_inside_the_window_below_the_terminal() {

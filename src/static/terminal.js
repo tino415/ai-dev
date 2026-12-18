@@ -5,6 +5,9 @@
   const keys = byId('keys');
   const encoder = new TextEncoder();
   const RESIZE_SETTLE_MS = 150;
+  const ANDROID = /Android/i.test(navigator.userAgent);
+  const DEL = '\x7f';
+  const ANDROID_KEYDOWN = 229;
   const SEQUENCES = {
     esc: '\x1b', tab: '\t', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
     'ctrl-c': '\x03', 'ctrl-d': '\x04', pgup: '\x1b[5~',
@@ -86,11 +89,53 @@
     term.onData(type);
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
+    if (ANDROID) typeEachLetterWhileTheKeyboardComposes();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
       settling = setTimeout(() => fit.fit(), RESIZE_SETTLE_MS);
     }).observe(screen);
+  }
+
+  function typeEachLetterWhileTheKeyboardComposes() {
+    let sentOfComposition = null;
+    const fromTheKeyboard = event => event.target === term.textarea;
+    const beforeXterm = (name, handle) => screen.addEventListener(name, event => {
+      if (fromTheKeyboard(event)) handle(event);
+    }, true);
+    const takeFromXterm = (name, handle) => beforeXterm(name, event => {
+      event.stopPropagation();
+      handle(event);
+    });
+
+    beforeXterm('keydown', event => {
+      if (event.keyCode === ANDROID_KEYDOWN) event.stopPropagation();
+    });
+    takeFromXterm('compositionstart', event => { sentOfComposition = event.data ?? ''; });
+    takeFromXterm('compositionupdate', () => {});
+    takeFromXterm('input', event => {
+      if (sentOfComposition !== null) sendCompositionChange(event.data ?? '');
+      else if (event.inputType === 'insertText' && event.data) type(event.data);
+      else if (event.inputType === 'deleteContentBackward') type(DEL);
+    });
+    takeFromXterm('compositionend', event => {
+      sendCompositionChange(event.data ?? '');
+      sentOfComposition = null;
+    });
+
+    function sendCompositionChange(composed) {
+      const delta = compositionDelta(sentOfComposition, composed);
+      if (delta) type(delta);
+      sentOfComposition = composed;
+    }
+  }
+
+  function compositionDelta(sent, current) {
+    const was = [...sent];
+    const now = [...current];
+    let kept = 0;
+    while (kept < was.length && kept < now.length && was[kept] === now[kept]) kept++;
+    return DEL.repeat(was.length - kept) + now.slice(kept).join('');
   }
 
   function connect() {
