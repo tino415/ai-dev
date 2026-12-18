@@ -162,22 +162,35 @@ the passkey login and refuses a page from any origin but `AI_DEV_ORIGIN`.
 
 ## Buttons
 
-A button is a text file in a group folder of its session, `$AI_DEV_HOME/sessions/<session>/<group>/`. For
-example, `sessions/sh/greetings/hello.sh` could contain
+A button is a text file in its session's folder, `$AI_DEV_HOME/sessions/<session>/`, or in a group folder
+inside it. Both layouts can sit side by side:
+
+```
+sessions/sh/
+  type, start, setup     the session itself, never buttons
+  hello.sh               a button without a group
+  greetings/
+    hello.sh             a button in the group greetings
+```
+
+where `hello.sh` could contain
 
 ```sh
 # Says hello
 echo hello
 ```
 
-Buttons shows a heading per session and a subheading per group, both in name order. Groups are one level
-deep: a file beside `type`, `start` and `setup`, or a folder inside a group, is listed with its reason and no Run.
+Every other visible file is a button, with or without an extension; `start.sh` is the button `start`. Hidden
+files are left out. Buttons shows a heading per session, its buttons without a group first, then a subheading
+per group, all in name order. Groups are one level deep: a folder inside a group is listed with its reason and
+no Run.
 Run starts the script immediately in a running session. If the session is stopped, choose
 **Start and run** to start it and wait for setup, or **Cancel** to keep the previous output.
 Run reads the file again after setup and fills in the session's profile variables.
 The file needs no executable bit. Edit the file to change
-the script. The name before the first dot must be a unique block name in its group; the same name in two
-groups is two buttons.
+the script. The name before the first dot must be a unique block name in its folder; a file that breaks
+this, or cannot be read, is listed with its reason and no Run. The same name in two folders is two buttons,
+each with its own last run.
 While the script runs, use **Send** for each password prompt or **Interrupt** to stop the script.
 Output shows `‹hidden input sent›` at each send and masks echoed values with `***`.
 

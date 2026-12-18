@@ -1496,6 +1496,11 @@ async fn screenshots_of_buttons() {
         "# Show free disk space\ndf -h .\n",
     )
     .unwrap();
+    std::fs::write(
+        sessions.join("uptime.sh"),
+        "# Show how long the machine has been up\nuptime\n",
+    )
+    .unwrap();
     ui.open(&server.url("/buttons")).await;
     ui.click("form[action='/buttons/sh/greetings/hello/run'] button")
         .await;
@@ -1655,6 +1660,44 @@ async fn find_in_the_nav_picks_a_button_and_lands_on_its_place_on_buttons() {
     ui.wait_until(
         "the hello button is the target on Buttons",
         "location.pathname === '/buttons' && document.querySelector('article:target')?.id === 'button-sh~links~hello'",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn find_lands_on_a_button_without_a_group_and_its_run_polls_to_the_end() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    std::fs::write(
+        server.dir.path().join("sessions/sh/countdown.sh"),
+        "# Counts down\nfor n in 3 2 1; do echo $n; sleep 0.3; done; echo liftoff\n",
+    )
+    .unwrap();
+    ui.open(&server.url("/sessions")).await;
+
+    ui.click("header nav a.finder").await;
+    ui.click("#finder a.r[href='/buttons#button-sh~countdown']")
+        .await;
+    ui.wait_until(
+        "the countdown button is the target on Buttons",
+        "location.pathname === '/buttons' && document.querySelector('article:target')?.id === 'button-sh~countdown'",
+    )
+    .await;
+    assert!(
+        ui.eval::<bool>(
+            "document.querySelector('h2 + article')?.id === 'button-sh~countdown' && document.querySelector('h3')?.textContent === 'links'"
+        )
+        .await
+    );
+    ui.click("form[action='/buttons/sh/countdown/run'] button")
+        .await;
+    ui.wait_until(
+        "the countdown finished in place",
+        "document.querySelector(\"[id='button-sh~countdown'] pre.out\")?.textContent.includes('liftoff')",
     )
     .await;
 }

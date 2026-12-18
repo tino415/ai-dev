@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ pub fn list(root: &Path) -> Vec<Folder> {
     folder_names(root)
         .into_iter()
         .map(|name| {
-            let (groups, buttons) = count_groups_and_buttons(&root.join(&name));
+            let entries = entries(&root.join(&name));
             let contents = match read(root, &name) {
                 Ok(def) => Contents::Session(def),
                 Err(reason) => Contents::CannotStart(reason),
@@ -42,8 +43,8 @@ pub fn list(root: &Path) -> Vec<Folder> {
             Folder {
                 name,
                 contents,
-                groups,
-                buttons,
+                groups: entries.groups.len(),
+                buttons: entries.button_count(),
             }
         })
         .collect()
@@ -169,21 +170,47 @@ fn write_file(folder: &Path, name: &str, file: &str, text: &str) -> Result<()> {
     fs::write(folder.join(file), text).map_err(|e| format!("sessions/{name}/{file}: {e}"))
 }
 
-fn count_groups_and_buttons(folder: &Path) -> (usize, usize) {
-    let groups = visible_entries(folder)
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .collect::<Vec<_>>();
-    let buttons = groups
-        .iter()
-        .map(|group| {
-            visible_entries(group)
+pub struct Entries {
+    pub files: Vec<PathBuf>,
+    pub groups: Vec<PathBuf>,
+}
+
+impl Entries {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.groups.is_empty()
+    }
+
+    fn button_count(&self) -> usize {
+        self.files.len()
+            + self
+                .groups
                 .iter()
-                .filter(|path| path.is_file())
-                .count()
-        })
-        .sum();
-    (groups.len(), buttons)
+                .map(|group| button_files(group).len())
+                .sum::<usize>()
+    }
+}
+
+pub fn entries(folder: &Path) -> Entries {
+    let (groups, files): (Vec<PathBuf>, Vec<PathBuf>) = visible_entries(folder)
+        .into_iter()
+        .partition(|p| p.is_dir());
+    let files = files
+        .into_iter()
+        .filter(|path| !is_session_file(path))
+        .collect();
+    Entries { files, groups }
+}
+
+fn is_session_file(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| [TYPE, START, SETUP].map(OsStr::new).contains(&name))
+}
+
+pub fn button_files(group: &Path) -> Vec<PathBuf> {
+    visible_entries(group)
+        .into_iter()
+        .filter(|path| !path.is_dir())
+        .collect()
 }
 
 pub fn visible_entries(dir: &Path) -> Vec<PathBuf> {
