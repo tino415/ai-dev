@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Form, Json, Router};
 use futures::stream::SplitSink;
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -57,7 +57,7 @@ pub fn router(app: App) -> Router {
         .route("/one-off", get(|| async { Redirect::to("/") }))
         .route(
             "/n/{*notebook_path}",
-            get(|| async { Redirect::to("/buttons") }),
+            any(|| async { Redirect::to("/buttons") }),
         )
         .route("/events", get(events))
         .route("/new", get(new_block).post(add_block))

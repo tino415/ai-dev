@@ -1519,6 +1519,16 @@ async fn an_old_notebook_url_redirects_to_buttons() {
 }
 
 #[tokio::test]
+async fn a_form_posted_from_an_old_notebook_page_redirects_to_buttons() {
+    let s = server().await;
+
+    let response = s.plain_post("/n/buttons/block", &[]).await;
+
+    assert_eq!(response.status(), 303);
+    assert_eq!(response.headers()["location"], "/buttons");
+}
+
+#[tokio::test]
 async fn an_unknown_url_answers_not_found_with_a_page_linking_back_to_buttons() {
     let s = server().await;
 
