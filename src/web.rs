@@ -3,8 +3,9 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{Path, Query, RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -24,7 +25,7 @@ use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 use crate::auth::{Auth, PASSKEY_SCRIPT};
 use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
-use crate::buttons;
+use crate::buttons::{self, View};
 use crate::core::{Change, Core, ListedSession, VariableScope};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
@@ -137,6 +138,7 @@ pub fn router(app: App) -> Router {
 
 fn button_routes(button: &str) -> Router<App> {
     Router::new()
+        .route(button, get(button_page))
         .route(&format!("{button}/run"), post(run_button))
         .route(&format!("{button}/start-and-run"), post(start_button))
         .route(&format!("{button}/cancel-start"), post(cancel_button))
@@ -339,7 +341,7 @@ async fn updates(
         {
             events.push(Ok(Event::default()
                 .event("session-line")
-                .data(blocks::session_line(core, &block).await)));
+                .data(blocks::session_line(core, &block.session).await)));
         }
     }
     events
@@ -1212,6 +1214,27 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
     )))
 }
 
+async fn button_page(State(app): State<App>, Path(path): Path<ButtonPath>) -> Response {
+    let core = &app.core;
+    let unknown = matches!(
+        buttons::find(core, &path.session, &path.group, &path.name),
+        Err(reason) if reason == buttons::UNKNOWN_BUTTON
+    );
+    if unknown && path.run(core).is_none() {
+        return (
+            StatusCode::NOT_FOUND,
+            Html(page("Buttons", &buttons::unknown_page())),
+        )
+            .into_response();
+    }
+    let card = path.card_alone(core, View::Page, false, None);
+    Html(page(
+        &path.name,
+        &buttons::render_page(core, &path.session, &card).await,
+    ))
+    .into_response()
+}
+
 #[derive(Deserialize)]
 struct ButtonPath {
     session: String,
@@ -1221,17 +1244,26 @@ struct ButtonPath {
 }
 
 impl ButtonPath {
-    fn card(&self, core: &Core, stopped: bool, error: Option<&str>) -> Result<Html<String>, Fail> {
+    async fn card(
+        &self,
+        core: &Core,
+        view: View,
+        stopped: bool,
+        error: Option<&str>,
+    ) -> Result<Html<String>, Fail> {
+        let mut html = self.card_alone(core, view, stopped, error);
+        if view == View::Page {
+            html.push_str(&buttons::session_line_update(core, &self.session).await);
+        }
+        Ok(Html(html))
+    }
+
+    fn card_alone(&self, core: &Core, view: View, stopped: bool, error: Option<&str>) -> String {
         let button = match buttons::find(core, &self.session, &self.group, &self.name) {
             Ok(button) => button,
             Err(reason) => {
                 let Some(run) = self.run(core) else {
-                    return Ok(Html(format!(
-                        r#"<article class="panel" id="{}"><strong>{}</strong><p class="err">{}</p></article>"#,
-                        esc(&buttons::element_id(&self.session, &self.group, &self.name)),
-                        esc(&self.name),
-                        esc(&reason)
-                    )));
+                    return buttons::gone(&self.session, &self.group, &self.name, &reason, view);
                 };
                 buttons::Button {
                     session: self.session.clone(),
@@ -1243,7 +1275,14 @@ impl ButtonPath {
                 }
             }
         };
-        Ok(Html(buttons::card(core, &button, stopped, error)))
+        buttons::card(core, &button, view, stopped, error)
+    }
+
+    fn url(&self, view: View) -> String {
+        match view {
+            View::List => "/buttons".into(),
+            View::Page => buttons::path(&self.session, &self.group, &self.name),
+        }
     }
 
     fn run(&self, core: &Core) -> Option<Block> {
@@ -1265,21 +1304,32 @@ impl ButtonPath {
 async fn run_button(
     State(app): State<App>,
     Path(path): Path<ButtonPath>,
-) -> Result<Html<String>, Fail> {
+    headers: HeaderMap,
+    form: Bytes,
+) -> Answer {
+    let view = View::named_in(&form);
     let result = app
         .core
         .run_button(&path.session, &path.group, &path.name)
         .await;
-    path.card(
-        &app.core,
-        matches!(result, Ok(None)),
-        result.err().as_deref(),
-    )
+    if !from_htmx(&headers) {
+        return Ok(Redirect::to(&path.url(view)).into_response());
+    }
+    let card = path
+        .card(
+            &app.core,
+            view,
+            matches!(result, Ok(None)),
+            result.err().as_deref(),
+        )
+        .await?;
+    Ok(card.into_response())
 }
 
 async fn start_button(
     State(app): State<App>,
     Path(path): Path<ButtonPath>,
+    form: Bytes,
 ) -> Result<Html<String>, Fail> {
     let result = app
         .core
@@ -1287,19 +1337,23 @@ async fn start_button(
         .await;
     path.card(
         &app.core,
+        View::named_in(&form),
         !matches!(result, Ok(Some(_))),
         result.err().as_deref(),
     )
+    .await
 }
 
 async fn cancel_button(
     State(app): State<App>,
     Path(path): Path<ButtonPath>,
+    form: Bytes,
 ) -> Result<Html<String>, Fail> {
     if let Some(run) = path.run(&app.core).filter(|b| b.session_stopped) {
         app.core.cancel_start(&run.id).map_err(bad)?;
     }
-    path.card(&app.core, false, None)
+    path.card(&app.core, View::named_in(&form), false, None)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -1312,15 +1366,20 @@ async fn button_status(
     State(app): State<App>,
     Path(path): Path<ButtonPath>,
     Query(poll): Query<ButtonPoll>,
+    RawQuery(query): RawQuery,
 ) -> Answer {
+    let view = View::named_in(query.unwrap_or_default().as_bytes());
     if let Some(run) = path.run(&app.core)
         && run.id == poll.id
         && matches!(run.state, BlockState::Queued | BlockState::Running)
         && run.state == poll.state
     {
-        return Ok(Html(esc(run.output.as_deref().unwrap_or_default())).into_response());
+        return Ok(match view {
+            View::List => StatusCode::NO_CONTENT.into_response(),
+            View::Page => Html(esc(run.output.as_deref().unwrap_or_default())).into_response(),
+        });
     }
-    let card = path.card(&app.core, false, None)?;
+    let card = path.card(&app.core, view, false, None).await?;
     Ok((
         [
             ("HX-Retarget", "closest article"),
@@ -1362,7 +1421,7 @@ async fn button_input(
         .send_hidden_input(&id, &form.value)
         .await
         .map_err(bad)?;
-    path.card(&app.core, false, None)
+    path.card(&app.core, View::Page, false, None).await
 }
 
 async fn button_interrupt(
@@ -1372,7 +1431,7 @@ async fn button_interrupt(
     let (path, id) = run.split();
     path.require_running(&app.core, &id)?;
     app.core.interrupt_block(&id).await.map_err(bad)?;
-    path.card(&app.core, false, None)
+    path.card(&app.core, View::Page, false, None).await
 }
 
 fn path_segment(name: &str) -> String {

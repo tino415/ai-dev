@@ -1373,7 +1373,9 @@ fn scripts_beside_the_session_files_are_buttons_without_a_group() {
     );
     let page = ai_dev::buttons::render(&h.core).unwrap();
     assert!(!page.contains("<h3>"));
-    assert!(page.contains("<h2>dev</h2><article class=\"panel\" id=\"button-dev~script-01\""));
+    assert!(page.contains(
+        "<h2>dev</h2><div class=\"rows\"><article class=\"r\" id=\"button-dev~script-01\""
+    ));
     assert!(page.contains("action=\"/buttons/dev/script-17/run\""));
     for metadata in ["type", "start", "setup"] {
         assert!(ai_dev::buttons::find(&h.core, "dev", "", metadata).is_err());

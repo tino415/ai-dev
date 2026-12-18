@@ -36,7 +36,7 @@ const STALE: &str = r#"<div hidden data-stale sse-swap="stale" hx-swap="none"></
 pub async fn detail(core: &Core, block: &Block, session: Option<&str>, version: u64) -> String {
     let list = list(core, session, Some(&block.id));
     let body = block_view(version, core, block);
-    let status = session_line(core, block).await;
+    let status = session_line(core, &block.session).await;
     let filter = session
         .map(|s| format!("&amp;session={s}"))
         .unwrap_or_default();
@@ -51,11 +51,11 @@ pub async fn detail(core: &Core, block: &Block, session: Option<&str>, version: 
     )
 }
 
-pub async fn session_line(core: &Core, block: &Block) -> String {
-    let name = esc(&block.session);
+pub async fn session_line(core: &Core, session: &str) -> String {
+    let name = esc(session);
     let live = live("session-line", "session-line", core.changes_so_far());
-    let session = match core.startable_session(&block.session) {
-        Ok(session) => session,
+    let startable = match core.startable_session(session) {
+        Ok(startable) => startable,
         Err(unknown) if unknown == UNKNOWN_SESSION => {
             return format!(r#"<div {live} class="sline">{name} · session deleted</div>"#);
         }
@@ -66,7 +66,7 @@ pub async fn session_line(core: &Core, block: &Block) -> String {
             );
         }
     };
-    let running = core.is_running(&block.session).await;
+    let running = core.is_running(session).await;
     let status = if running { "running" } else { "stopped" };
     let link = if running {
         format!(
@@ -77,7 +77,7 @@ pub async fn session_line(core: &Core, block: &Block) -> String {
     };
     format!(
         r#"<div {live} class="sline">{name} {status} · {}{link}</div>"#,
-        policy_text(&session.settings)
+        policy_text(&startable.settings)
     )
 }
 

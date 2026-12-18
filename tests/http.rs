@@ -1025,7 +1025,7 @@ async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_wi
     }
 
     let card = s
-        .button_post("/buttons/dev/script-01/run", "")
+        .post_from_button_page("/buttons/dev/script-01/run", "")
         .await
         .text()
         .await
@@ -1036,7 +1036,7 @@ async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_wi
     for rejected in ["type", "start", "setup", "bad%20name"] {
         for action in ["run", "start-and-run"] {
             let card = s
-                .button_post(&format!("/buttons/dev/{rejected}/{action}"), "")
+                .post_from_button_page(&format!("/buttons/dev/{rejected}/{action}"), "")
                 .await
                 .text()
                 .await
@@ -1056,7 +1056,7 @@ async fn a_direct_button_runs_beside_a_grouped_one_of_the_same_name() {
     s.install_button("echo grouped");
     std::fs::write(s.session_file("sh", "check.sh"), "echo direct").unwrap();
     let card = s
-        .button_post("/buttons/sh/check/run", "")
+        .post_from_button_page("/buttons/sh/check/run", "")
         .await
         .error_for_status()
         .unwrap()
@@ -1092,7 +1092,7 @@ async fn a_direct_button_runs_beside_a_grouped_one_of_the_same_name() {
         .unwrap();
     assert!(status.contains("id=\"button-sh~check\""), "{status}");
     assert!(s.core.button_run("sh", "tools", "check").is_none());
-    s.button_post(&format!("{BUTTON}/run"), "").await;
+    s.post_from_button_page(&format!("{BUTTON}/run"), "").await;
     assert_eq!(
         s.button_output("grouped").await.group.as_deref(),
         Some("tools")
@@ -1206,12 +1206,12 @@ impl Server {
         std::fs::write(folder.join("check"), script).unwrap();
     }
 
-    async fn button_post(&self, path: &str, value: &str) -> reqwest::Response {
+    async fn post_from_button_page(&self, path: &str, value: &str) -> reqwest::Response {
         self.client
             .post(format!("{}{path}", self.base))
             .header("cookie", self.signed_in_cookie())
             .header("hx-request", "true")
-            .form(&[("value", value)])
+            .form(&[("value", value), ("from", "page")])
             .send()
             .await
             .unwrap()
@@ -1239,36 +1239,36 @@ async fn tablet_button_offers_start_and_cancel_before_running_the_latest_script(
     with_a_session(&s).await;
     s.install_button("echo original");
     let card = s
-        .button_post(&format!("{BUTTON}/run"), "")
+        .post_from_button_page(&format!("{BUTTON}/run"), "")
         .await
         .text()
         .await
         .unwrap();
     assert!(card.contains("Start sh and run"), "{card}");
     assert!(card.contains("Cancel"));
-    s.button_post(&format!("{BUTTON}/cancel-start"), "")
+    s.post_from_button_page(&format!("{BUTTON}/cancel-start"), "")
         .await
         .error_for_status()
         .unwrap();
     assert!(!s.core.is_running("sh").await);
     assert!(s.core.button_run("sh", "tools", "check").is_none());
-    s.button_post(&format!("{BUTTON}/run"), "").await;
+    s.post_from_button_page(&format!("{BUTTON}/run"), "").await;
     s.install_button("echo latest");
-    s.button_post(&format!("{BUTTON}/start-and-run"), "")
+    s.post_from_button_page(&format!("{BUTTON}/start-and-run"), "")
         .await
         .error_for_status()
         .unwrap();
     let run = s.button_output("latest").await;
     s.core.stop_session("sh").await;
     let card = s
-        .button_post(&format!("{BUTTON}/run"), "")
+        .post_from_button_page(&format!("{BUTTON}/run"), "")
         .await
         .text()
         .await
         .unwrap();
     assert!(card.contains("Start sh and run"));
     let card = s
-        .button_post(&format!("{BUTTON}/cancel-start"), "")
+        .post_from_button_page(&format!("{BUTTON}/cancel-start"), "")
         .await
         .text()
         .await
@@ -1288,9 +1288,9 @@ async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
         .unwrap();
     s.core.start_session("sh").await.unwrap();
     s.install_button("printf 'one: '; read -rs a; echo; echo \"$a\"; printf 'two: '; read -rs b; echo; echo \"$b\"; echo finished");
-    s.button_post(&format!("{BUTTON}/run"), "").await;
+    s.post_from_button_page(&format!("{BUTTON}/run"), "").await;
     let id = s.button_output("one:").await.id;
-    let page = s.blocks_page(&s.signed_in_cookie(), "/buttons").await;
+    let page = s.blocks_page(&s.signed_in_cookie(), BUTTON).await;
     assert!(page.contains(&format!(r#"method="post" action="{BUTTON}/{id}/input""#)));
     assert!(
         page.contains(&format!("{BUTTON}/{id}/input")),
@@ -1305,7 +1305,7 @@ async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
     ] {
         for action in ["input", "interrupt"] {
             assert!(
-                s.button_post(&format!("{path}/{action}"), "wrong")
+                s.post_from_button_page(&format!("{path}/{action}"), "wrong")
                     .await
                     .status()
                     .is_client_error()
@@ -1316,12 +1316,15 @@ async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
     let script = s._dir.path().join("sessions/sh/tools/check");
     let source = std::fs::read_to_string(&script).unwrap();
     std::fs::remove_file(script).unwrap();
+    let page = s.get_page(BUTTON).await;
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains(&input));
     for (secret, next) in [
         ("synthetic-first", "two:"),
         ("synthetic-second", "finished"),
     ] {
         let card = s
-            .button_post(&input, secret)
+            .post_from_button_page(&input, secret)
             .await
             .error_for_status()
             .unwrap()
@@ -1356,30 +1359,149 @@ async fn tablet_button_takes_hidden_input_only_for_the_running_script() {
         .unwrap();
     for action in ["input", "interrupt"] {
         assert!(
-            s.button_post(&format!("{BUTTON}/{}/{action}", other.id), "wrong")
+            s.post_from_button_page(&format!("{BUTTON}/{}/{action}", other.id), "wrong")
                 .await
                 .status()
                 .is_client_error()
         );
     }
     s.install_button(&source);
-    s.button_post(&format!("{BUTTON}/run"), "").await;
+    s.post_from_button_page(&format!("{BUTTON}/run"), "").await;
     let next = s.button_output("one:").await;
     assert_ne!(next.id, id);
     assert!(
-        s.button_post(&input, "stale")
+        s.post_from_button_page(&input, "stale")
             .await
             .status()
             .is_client_error()
     );
     assert!(
-        s.button_post(&format!("{BUTTON}/{id}/interrupt"), "")
+        s.post_from_button_page(&format!("{BUTTON}/{id}/interrupt"), "")
             .await
             .status()
             .is_client_error()
     );
-    s.button_post(&format!("{BUTTON}/{}/interrupt", next.id), "")
+    s.post_from_button_page(&format!("{BUTTON}/{}/interrupt", next.id), "")
         .await
         .error_for_status()
         .unwrap();
+}
+
+impl Server {
+    async fn get_page(&self, path: &str) -> reqwest::Response {
+        self.client
+            .get(format!("{}{path}", self.base))
+            .header("cookie", self.signed_in_cookie())
+            .send()
+            .await
+            .unwrap()
+    }
+
+    async fn plain_post(&self, path: &str, form: &[(&str, &str)]) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.base))
+            .header("cookie", self.signed_in_cookie())
+            .form(form)
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+const CHECK_SCRIPT: &str = "# Checks the disk\necho checked-output\n";
+
+#[tokio::test]
+async fn buttons_lists_each_button_by_name_with_run_and_a_link_to_its_page() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.install_button(CHECK_SCRIPT);
+    s.core.start_session("sh").await.unwrap();
+
+    let list = s.get_page("/buttons").await.text().await.unwrap();
+    assert!(
+        list.contains(&format!(r#"<a href="{BUTTON}"><b>check</b></a>"#)),
+        "{list}"
+    );
+    assert!(list.contains(&format!(r#"action="{BUTTON}/run""#)));
+    assert!(list.contains(r#"id="button-sh~tools~check""#));
+    assert!(!list.contains("Checks the disk"));
+
+    let row = s
+        .client
+        .post(format!("{}{BUTTON}/run", s.base))
+        .header("cookie", s.signed_in_cookie())
+        .header("hx-request", "true")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        row.starts_with(r#"<article class="r" id="button-sh~tools~check""#),
+        "{row}"
+    );
+    s.button_output("checked-output").await;
+    let list = s.get_page("/buttons").await.text().await.unwrap();
+    assert!(!list.contains("checked-output"));
+    s.core.stop_session("sh").await;
+}
+
+#[tokio::test]
+async fn a_button_page_shows_its_description_script_and_last_output() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.install_button(CHECK_SCRIPT);
+    s.core.start_session("sh").await.unwrap();
+    s.post_from_button_page(&format!("{BUTTON}/run"), "").await;
+    s.button_output("checked-output").await;
+
+    let response = s.get_page(BUTTON).await;
+    assert_eq!(response.status(), 200);
+    let page = response.text().await.unwrap();
+
+    assert!(page.contains("Checks the disk"), "{page}");
+    assert!(page.contains("checked-output"));
+    assert!(page.contains(r#"<pre class="out last-run""#));
+    assert!(page.contains(r#"<a href="/buttons">← Buttons</a>"#));
+    assert!(page.contains(r#"<input type="hidden" name="from" value="page">"#));
+    s.core.stop_session("sh").await;
+}
+
+#[tokio::test]
+async fn run_from_the_list_returns_to_buttons_and_run_from_the_page_returns_to_the_page() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.install_button(CHECK_SCRIPT);
+    s.core.start_session("sh").await.unwrap();
+
+    let from_list = s.plain_post(&format!("{BUTTON}/run"), &[]).await;
+    assert_eq!(from_list.status(), 303);
+    assert_eq!(from_list.headers()["location"], "/buttons");
+    s.button_output("checked-output").await;
+
+    let from_page = s
+        .plain_post(&format!("{BUTTON}/run"), &[("from", "page")])
+        .await;
+    assert_eq!(from_page.status(), 303);
+    assert_eq!(from_page.headers()["location"], BUTTON);
+    s.core.stop_session("sh").await;
+}
+
+#[tokio::test]
+async fn an_unknown_button_page_answers_not_found_with_a_link_back_to_buttons() {
+    let s = server().await;
+    with_a_session(&s).await;
+    s.install_button(CHECK_SCRIPT);
+
+    let response = s.get_page("/buttons/sh/tools/missing").await;
+
+    assert_eq!(response.status(), 404);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains(r#"<a href="/buttons">← Buttons</a>"#)
+    );
 }

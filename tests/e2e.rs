@@ -1501,18 +1501,108 @@ async fn screenshots_of_buttons() {
         "# Show how long the machine has been up\nuptime\n",
     )
     .unwrap();
+    install_forty_lines(&server, FORTY_LINES);
     ui.open(&server.url("/buttons")).await;
-    ui.click("form[action='/buttons/sh/greetings/hello/run'] button")
-        .await;
-    ui.wait_until(
-        "button output",
-        "document.querySelector('pre.out')?.textContent === 'hello'",
-    )
-    .await;
-    ui.click("[id='button-sh~greetings~hello'] summary").await;
     ui.screenshot(&server, "buttons").await;
 }
 
+#[tokio::test]
+#[ignore]
+async fn screenshots_of_button_page() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    install_forty_lines(&server, FORTY_LINES);
+    open_forty_lines_and_run(&ui, &server).await;
+    ui.wait_until("forty lines", FORTY_LINES_FINISHED).await;
+    ui.click("article summary").await;
+    ui.screenshot(&server, "button-page").await;
+}
+
+const FORTY_LINES: &str = "# Prints forty lines\nfor i in $(seq 1 40); do echo \"line $i\"; done\n";
+const SLOW_FORTY_LINES: &str =
+    "# Prints forty lines\nfor i in $(seq 1 40); do echo \"line $i\"; sleep 0.2; done\n";
+const FORTY_LINES_FINISHED: &str = "document.querySelector('pre.last-run')?.textContent.includes('line 40') && document.querySelector('article form[action$=\"/run\"]')";
+
+fn install_forty_lines(server: &Server, script: &str) {
+    let group = server.dir.path().join("sessions/sh/system");
+    std::fs::create_dir_all(&group).unwrap();
+    std::fs::write(group.join("lines"), script).unwrap();
+}
+
+async fn open_forty_lines_and_run(ui: &Ui, server: &Server) {
+    ui.open(&server.url("/buttons")).await;
+    ui.click("a[href='/buttons/sh/system/lines']").await;
+    ui.wait_until(
+        "the button's page",
+        "location.pathname === '/buttons/sh/system/lines' && document.querySelector('article form[action$=\"/run\"]')",
+    )
+    .await;
+    ui.click("article form[action$='/run'] button").await;
+}
+
+const BOX_IS_TEN_LINES_AT_MOST: &str = "(() => { const box = document.querySelector('pre.last-run'); const style = getComputedStyle(box); \
+const lines = (box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight); \
+return lines <= 10.01 && lines > 9.5; })()";
+const BOX_SITS_AT_ITS_LAST_LINE: &str = "(() => { const box = document.querySelector('pre.last-run'); \
+return box.scrollHeight > box.clientHeight && box.scrollHeight - box.scrollTop - box.clientHeight < 2; })()";
+
+#[tokio::test]
+async fn a_button_page_shows_forty_lines_of_output_in_a_box_of_ten_that_opens_at_its_last_line() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    install_forty_lines(&server, FORTY_LINES);
+    open_forty_lines_and_run(&ui, &server).await;
+    ui.wait_until("forty lines", FORTY_LINES_FINISHED).await;
+
+    ui.open(&server.url("/buttons/sh/system/lines")).await;
+
+    assert!(ui.eval::<bool>(BOX_IS_TEN_LINES_AT_MOST).await);
+    ui.wait_until("the box at its last line", BOX_SITS_AT_ITS_LAST_LINE)
+        .await;
+}
+
+#[tokio::test]
+async fn a_button_box_scrolled_to_its_top_stays_there_while_the_run_prints() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    install_forty_lines(&server, SLOW_FORTY_LINES);
+    open_forty_lines_and_run(&ui, &server).await;
+    ui.wait_until(
+        "twelve lines printed",
+        "document.querySelector('pre.last-run')?.textContent.includes('line 12')",
+    )
+    .await;
+    ui.wait_until("the box following the run", BOX_SITS_AT_ITS_LAST_LINE)
+        .await;
+
+    ui.eval::<bool>(
+        "document.querySelector('pre.last-run').scrollTop = 0; window.polls = 0; \
+         document.addEventListener('htmx:afterSwap', () => window.polls++); true",
+    )
+    .await;
+    ui.wait_until("two polls", "window.polls >= 2").await;
+
+    assert_eq!(
+        ui.eval::<f64>("document.querySelector('pre.last-run').scrollTop")
+            .await,
+        0.0
+    );
+    ui.wait_until("forty lines", FORTY_LINES_FINISHED).await;
+    assert_eq!(
+        ui.eval::<f64>("document.querySelector('pre.last-run').scrollTop")
+            .await,
+        0.0
+    );
+}
 #[tokio::test]
 #[ignore]
 async fn screenshots_of_blocks_and_detail() {
@@ -1689,15 +1779,26 @@ async fn find_lands_on_a_button_without_a_group_and_its_run_polls_to_the_end() {
     .await;
     assert!(
         ui.eval::<bool>(
-            "document.querySelector('h2 + article')?.id === 'button-sh~countdown' && document.querySelector('h3')?.textContent === 'links'"
+            "document.querySelector('h2 + .rows > article:first-child')?.id === 'button-sh~countdown' && document.querySelector('h3')?.textContent === 'links'"
         )
         .await
     );
     ui.click("form[action='/buttons/sh/countdown/run'] button")
         .await;
     ui.wait_until(
-        "the countdown finished in place",
-        "document.querySelector(\"[id='button-sh~countdown'] pre.out\")?.textContent.includes('liftoff')",
+        "the countdown runs in its row",
+        "document.querySelector(\"[id='button-sh~countdown'] .busy\")",
+    )
+    .await;
+    ui.wait_until(
+        "the countdown row offers Run again",
+        "document.querySelector(\"[id='button-sh~countdown'] form[action='/buttons/sh/countdown/run']\")",
+    )
+    .await;
+    ui.click("a[href='/buttons/sh/countdown']").await;
+    ui.wait_until(
+        "the countdown page shows its output",
+        "document.querySelector('pre.last-run')?.textContent.includes('liftoff')",
     )
     .await;
 }
@@ -1737,7 +1838,7 @@ async fn open_stopped_button(ui: &Ui, server: &Server) {
         .execute(SetDeviceMetricsOverrideParams::new(768, 1024, 1.0, false))
         .await
         .unwrap();
-    ui.open(&server.url("/buttons#button-sh~tools~login")).await;
+    ui.open(&server.url("/buttons/sh/tools/login")).await;
     ui.eval::<bool>("window.neverReloaded = true").await;
     ui.click("article button.primary").await;
     ui.wait_until("start confirmation", "document.querySelector('.stopped')")
@@ -1746,13 +1847,13 @@ async fn open_stopped_button(ui: &Ui, server: &Server) {
 
 #[tokio::test]
 #[ignore]
-async fn screenshots_of_tablet_buttons() {
+async fn screenshots_of_tablet_button_page() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     let (server, ui) = signed_in().await;
     open_stopped_button(&ui, &server).await;
-    ui.screenshot_at(&server, "buttons-stopped", 768, 1024)
+    ui.screenshot_at(&server, "button-page-stopped", 768, 1024)
         .await;
     ui.click("button[hx-post$='/start-and-run']").await;
     ui.wait_until(
@@ -1762,7 +1863,7 @@ async fn screenshots_of_tablet_buttons() {
     .await;
     ui.type_into("article input[type=password]", "example")
         .await;
-    ui.screenshot_at(&server, "buttons-running", 768, 1024)
+    ui.screenshot_at(&server, "button-page-running", 768, 1024)
         .await;
 }
 
@@ -1783,6 +1884,7 @@ async fn tablet_button_keeps_focus_across_polls_and_accepts_two_answers_and_inte
         "document.querySelector('pre.out')?.textContent.includes('Password:')",
     )
     .await;
+    assert!(ui.text(".sline").await.starts_with("sh running"));
     let field = "article input[type=password]";
     ui.type_into(field, "fake").await;
     ui.eval::<bool>(
@@ -1807,14 +1909,14 @@ async fn tablet_button_keeps_focus_across_polls_and_accepts_two_answers_and_inte
     assert!(!ui.text("article").await.contains("fake-password"));
     ui.type_into(field, "fake-code").await;
     ui.click("article button[type=submit]").await;
-    ui.wait_until("finished", "document.querySelector('pre.out')?.textContent.includes('complete') && !document.querySelector('article input')").await;
+    ui.wait_until("finished", "document.querySelector('pre.out')?.textContent.includes('complete') && !document.querySelector('article input[type=password]')").await;
     let out = ui.text("pre.out").await;
     assert_eq!(out.matches("‹hidden input sent›").count(), 2);
     assert_eq!(out.matches("***").count(), 2);
     assert!(!out.contains("fake-"));
     ui.click("article button.primary").await;
-    ui.wait_until("new prompt", "document.querySelector('pre.out')?.textContent.includes('Password:') && document.querySelector('article input')").await;
+    ui.wait_until("new prompt", "document.querySelector('pre.out')?.textContent.includes('Password:') && document.querySelector('article input[type=password]')").await;
     ui.click("article button.no").await;
-    ui.wait_until("interrupted", "!document.querySelector('article input') && document.querySelector('article button.primary')").await;
+    ui.wait_until("interrupted", "!document.querySelector('article input[type=password]') && document.querySelector('article button.primary')").await;
     assert_never_reloaded(&ui).await;
 }

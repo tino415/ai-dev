@@ -75,6 +75,7 @@ pre .n { color: var(--warn); }
 .label a.edit { float: right; text-transform: none; letter-spacing: 0; font-size: 12px; }
 pre.out { background: transparent; border: 1px dashed var(--line); }
 pre.out.failed { color: var(--bad); }
+pre.out.last-run { max-height: calc(14em + 22px); overflow-y: auto; }
 textarea.code { display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px; background: var(--code); color: var(--ink); border: 1px solid transparent; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }
 textarea.code:focus { border-color: var(--agent); outline: none; }
 textarea.code[hidden] { display: none; }
@@ -142,6 +143,12 @@ kbd { font: 11px ui-monospace, monospace; border: 1px solid var(--line); border-
 .palette .hint { padding: 6px 12px; font-size: 11px; color: var(--muted); border-top: 1px solid var(--line); }
 .palette .none { padding: 12px; color: var(--muted); font-size: 13px; }
 article.panel:target { border-color: var(--agent); }
+.rows .r > a { color: inherit; text-decoration: none; }
+.rows .r > a:hover b { text-decoration: underline; }
+.rows .r > form, .rows .r > .busy { margin-left: auto; }
+.rows .r > .busy { color: var(--muted); font-size: 13px; }
+.rows .r > .err, .rows .r > .decide { flex-basis: 100%; margin: 0; padding: 0; }
+article.r:target { background: var(--agent-bg); }
 "#;
 
 pub const HTMX: &str = include_str!("static/htmx-2.0.11.min.js");
