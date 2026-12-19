@@ -5,6 +5,9 @@
   const keys = byId('keys');
   const encoder = new TextEncoder();
   const RESIZE_SETTLE_MS = 150;
+  const ANDROID = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
+  const DEL = '\x7f';
+  const ANDROID_KEYDOWN = 229;
   const SEQUENCES = {
     esc: '\x1b', tab: '\t', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
     'ctrl-c': '\x03', 'ctrl-d': '\x04', pgup: '\x1b[5~',
@@ -12,6 +15,7 @@
   let term = null;
   let socket = null;
   let ctrl = false;
+  let endTheKeyboardsWord = () => {};
 
   function show(state, text) {
     root.dataset.state = state;
@@ -86,11 +90,67 @@
     term.onData(type);
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
+    if (ANDROID) endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
       settling = setTimeout(() => fit.fit(), RESIZE_SETTLE_MS);
     }).observe(screen);
+  }
+
+  function typeEachLetterWhileTheKeyboardComposes() {
+    const keyboard = term.textarea;
+    let sent = keyboard.value;
+    let composing = false;
+    let lastKeyCode = null;
+    const beforeXterm = (name, handle) => screen.addEventListener(name, event => {
+      if (event.target === keyboard) handle(event);
+    }, true);
+
+    beforeXterm('keydown', event => {
+      lastKeyCode = event.keyCode;
+      if (event.keyCode !== ANDROID_KEYDOWN) return;
+      event.stopPropagation();
+      sent = keyboard.value;
+    });
+    beforeXterm('compositionstart', event => {
+      event.stopPropagation();
+      composing = true;
+      sent = keyboard.value;
+    });
+    beforeXterm('compositionupdate', event => event.stopPropagation());
+    beforeXterm('input', event => {
+      if (!composing && lastKeyCode !== ANDROID_KEYDOWN) return;
+      event.stopPropagation();
+      sendWhatTheKeyboardChanged();
+    });
+    beforeXterm('compositionend', event => {
+      event.stopPropagation();
+      composing = false;
+      sendWhatTheKeyboardChanged();
+    });
+
+    function sendWhatTheKeyboardChanged() {
+      const typed = keystrokesFrom(sent, keyboard.value);
+      sent = keyboard.value;
+      if (typed) term.input(typed, true);
+    }
+
+    return function endTheWord() {
+      if (!composing) return;
+      keyboard.blur();
+      composing = false;
+      sent = keyboard.value;
+      keyboard.focus();
+    };
+  }
+
+  function keystrokesFrom(sent, current) {
+    const was = [...sent];
+    const now = [...current];
+    let kept = 0;
+    while (kept < was.length && kept < now.length && was[kept] === now[kept]) kept++;
+    return DEL.repeat(was.length - kept) + now.slice(kept).join('');
   }
 
   function connect() {
@@ -127,6 +187,7 @@
   keys.addEventListener('click', event => {
     const key = event.target.closest('button')?.dataset.key;
     if (!key) return;
+    endTheKeyboardsWord();
     if (key === 'ctrl') setCtrl(!ctrl);
     else type(SEQUENCES[key] ?? key);
     term.focus();
