@@ -891,6 +891,53 @@ async fn on_android_each_letter_of_a_word_reaches_the_terminal_while_the_keyboar
 }
 
 #[tokio::test]
+async fn on_android_a_tap_on_the_key_row_ends_the_word_so_its_autocorrect_erases_nothing_before_the_tap()
+ {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetUserAgentOverrideParams::new(ANDROID_CHROME))
+        .await
+        .unwrap();
+
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until(
+        "the terminal connected",
+        "document.getElementById('terminal').dataset.state === 'connected'",
+    )
+    .await;
+    ui.click(".xterm").await;
+    ui.page
+        .execute(ImeSetCompositionParams::new("ech", 3, 3))
+        .await
+        .unwrap();
+    ui.wait_until(
+        "ech while the word is still composed",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ ech'))",
+    )
+    .await;
+    ui.click("#keys [data-key=\"/\"]").await;
+    ui.wait_until(
+        "the slash of the key row",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ ech/'))",
+    )
+    .await;
+    ui.page
+        .execute(ImeSetCompositionParams::new("Echo", 4, 4))
+        .await
+        .unwrap();
+
+    ui.wait_until(
+        "the keyboard's corrected word after the slash, with nothing before it erased",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ ech/Echo'))",
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn on_android_a_key_of_a_hardware_keyboard_reaches_the_terminal_once() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()

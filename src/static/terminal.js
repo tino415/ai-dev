@@ -15,6 +15,7 @@
   let term = null;
   let socket = null;
   let ctrl = false;
+  let endTheKeyboardsWord = () => {};
 
   function show(state, text) {
     root.dataset.state = state;
@@ -89,7 +90,7 @@
     term.onData(type);
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
-    if (ANDROID) typeEachLetterWhileTheKeyboardComposes();
+    if (ANDROID) endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
@@ -134,6 +135,14 @@
       sent = keyboard.value;
       if (typed) term.input(typed, true);
     }
+
+    return function endTheWord() {
+      if (!composing) return;
+      keyboard.blur();
+      composing = false;
+      sent = keyboard.value;
+      keyboard.focus();
+    };
   }
 
   function keystrokesFrom(sent, current) {
@@ -178,6 +187,7 @@
   keys.addEventListener('click', event => {
     const key = event.target.closest('button')?.dataset.key;
     if (!key) return;
+    endTheKeyboardsWord();
     if (key === 'ctrl') setCtrl(!ctrl);
     else type(SEQUENCES[key] ?? key);
     term.focus();
