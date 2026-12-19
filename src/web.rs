@@ -6,11 +6,11 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, RawQuery, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Form, Json, Router};
 use futures::stream::SplitSink;
 use futures::{SinkExt, Stream, StreamExt, stream};
@@ -55,6 +55,10 @@ pub fn router(app: App) -> Router {
         .merge(button_routes("/buttons/{session}/{name}"))
         .merge(button_routes("/buttons/{session}/{group}/{name}"))
         .route("/one-off", get(|| async { Redirect::to("/") }))
+        .route(
+            "/n/{*notebook_path}",
+            any(|| async { Redirect::to("/buttons") }),
+        )
         .route("/events", get(events))
         .route("/new", get(new_block).post(add_block))
         .route("/b/{id}", get(detail))
@@ -131,7 +135,7 @@ pub fn router(app: App) -> Router {
         .route("/auth/register/finish", post(register_finish))
         .route("/auth/login/start", post(login_start))
         .route("/auth/login/finish", post(login_finish))
-        .fallback(|| async { StatusCode::NOT_FOUND })
+        .fallback(not_found)
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
         .with_state(app)
 }
@@ -1212,6 +1216,14 @@ async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
         "Buttons",
         &crate::buttons::render(&app.core).map_err(bad)?,
     )))
+}
+
+async fn not_found(uri: Uri) -> (StatusCode, Html<String>) {
+    let body = format!(
+        r#"<p class="err">There is no page at <code>{}</code>.</p><p><a href="/buttons">← Buttons</a></p>"#,
+        esc(uri.path())
+    );
+    (StatusCode::NOT_FOUND, Html(page("Not found", &body)))
 }
 
 async fn button_page(State(app): State<App>, Path(path): Path<ButtonPath>) -> Response {

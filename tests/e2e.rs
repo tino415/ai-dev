@@ -1508,6 +1508,17 @@ async fn screenshots_of_buttons() {
 
 #[tokio::test]
 #[ignore]
+async fn screenshots_of_not_found() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    ui.open(&server.url("/sessoins")).await;
+    ui.screenshot(&server, "not-found").await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn screenshots_of_button_page() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()

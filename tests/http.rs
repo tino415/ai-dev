@@ -722,7 +722,7 @@ async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
     assert_eq!(detail.matches("class=\"block ").count(), 1);
     let gone = s.blocks_page(&cookie, "/b/missing").await;
     assert!(gone.contains("This block is gone. Only the last 100 are kept."));
-    for (path, status) in [("/one-off", 303), ("/n/old", 404), ("/one-off/events", 404)] {
+    for (path, status) in [("/one-off", 303), ("/one-off/events", 404)] {
         let response = s
             .client
             .get(format!("{}{path}", s.base))
@@ -1504,4 +1504,38 @@ async fn an_unknown_button_page_answers_not_found_with_a_link_back_to_buttons() 
             .unwrap()
             .contains(r#"<a href="/buttons">← Buttons</a>"#)
     );
+}
+
+#[tokio::test]
+async fn an_old_notebook_url_redirects_to_buttons() {
+    let s = server().await;
+
+    for path in ["/n/buttons", "/n/buttons/events"] {
+        let response = s.get_page(path).await;
+
+        assert_eq!(response.status(), 303);
+        assert_eq!(response.headers()["location"], "/buttons");
+    }
+}
+
+#[tokio::test]
+async fn a_form_posted_from_an_old_notebook_page_redirects_to_buttons() {
+    let s = server().await;
+
+    let response = s.plain_post("/n/buttons/block", &[]).await;
+
+    assert_eq!(response.status(), 303);
+    assert_eq!(response.headers()["location"], "/buttons");
+}
+
+#[tokio::test]
+async fn an_unknown_url_answers_not_found_with_a_page_linking_back_to_buttons() {
+    let s = server().await;
+
+    let response = s.get_page("/sessoins").await;
+
+    assert_eq!(response.status(), 404);
+    assert!(response.text().await.unwrap().contains(
+        r#"<p class="err">There is no page at <code>/sessoins</code>.</p><p><a href="/buttons">← Buttons</a></p>"#
+    ));
 }
