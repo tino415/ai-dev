@@ -6,7 +6,7 @@ pub const XTERM_FIT: &str = include_str!("static/addon-fit-0.11.0.js");
 pub const TERMINAL_SCRIPT: &str = include_str!("static/terminal.js");
 
 const STYLE: &str = r#"
-.terminal-page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+.terminal-page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; height: var(--visible-height, 100dvh); }
 .thead { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .thead b { flex: 1; font-family: ui-monospace, monospace; font-size: 14px; }
 .banner { background: var(--warn-bg); color: var(--warn); font-size: 13px; padding: 6px 12px; }
