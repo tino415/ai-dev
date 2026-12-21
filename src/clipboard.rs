@@ -60,6 +60,11 @@ fn ask(data_dir: &Path, request: Value) -> Result<Value> {
 pub fn listen(path: &Path) -> Result<UnixListener> {
     if let Some(folder) = path.parent() {
         create_private_dir(folder)?;
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    if std::os::unix::net::UnixStream::connect(path).is_ok() {
+        return Err(format!("{}: another ai-dev answers there", path.display()));
     }
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -86,7 +91,20 @@ async fn answer(stream: UnixStream, core: Arc<Core>) {
     if reader.read_line(&mut line).await.is_err() {
         return;
     }
-    let reply = match serde_json::from_str::<Request>(&line) {
+    let reply = tokio::select! {
+        reply = reply_to(&line, &core) => reply,
+        () = closed_by_the_client(&mut reader) => return,
+    };
+    let _ = writing.write_all(format!("{reply}\n").as_bytes()).await;
+}
+
+async fn closed_by_the_client(reader: &mut (impl tokio::io::AsyncRead + Unpin)) {
+    let mut byte = [0u8; 1];
+    while matches!(reader.read(&mut byte).await, Ok(1..)) {}
+}
+
+async fn reply_to(line: &str, core: &Core) -> Value {
+    match serde_json::from_str::<Request>(line) {
         Ok(Request {
             session,
             copy: Some(text),
@@ -104,8 +122,7 @@ async fn answer(stream: UnixStream, core: Arc<Core>) {
             Err(error) => json!({ "error": error }),
         },
         _ => json!({ "error": "the request is neither a copy nor a paste" }),
-    };
-    let _ = writing.write_all(format!("{reply}\n").as_bytes()).await;
+    }
 }
 
 #[cfg(test)]
@@ -125,5 +142,17 @@ mod tests {
             std::fs::metadata(path.parent().unwrap()).unwrap().mode() & 0o777,
             0o700
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_server_leaves_the_running_servers_socket_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = socket_path(dir.path());
+        let _running = listen(&path).unwrap();
+
+        let second = listen(&path);
+
+        assert!(second.is_err());
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
     }
 }

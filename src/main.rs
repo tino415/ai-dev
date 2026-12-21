@@ -55,11 +55,8 @@ fn copy_stdin() -> Result<(), String> {
     std::io::stdin()
         .read_to_end(&mut text)
         .map_err(|e| e.to_string())?;
-    clipboard::copy(
-        &data_dir(),
-        &session,
-        String::from_utf8_lossy(&text).into_owned(),
-    )
+    let text = String::from_utf8(text).map_err(|_| "stdin is not UTF-8 text".to_string())?;
+    clipboard::copy(&data_dir(), &session, text)
 }
 
 fn print_the_clipboard() -> Result<(), String> {

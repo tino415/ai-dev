@@ -84,7 +84,8 @@ pub struct TerminalPage {
 
 struct OpenPage {
     session: String,
-    last_typed: Instant,
+    opened: Instant,
+    last_typed: Option<Instant>,
     requests: mpsc::UnboundedSender<ClipboardRequest>,
 }
 
@@ -92,6 +93,20 @@ struct OpenPage {
 struct TerminalPages {
     open: HashMap<u64, OpenPage>,
     sessions_reading: HashSet<String>,
+}
+
+struct AskedPage {
+    page: mpsc::UnboundedSender<ClipboardRequest>,
+    id: u64,
+    answered: bool,
+}
+
+impl Drop for AskedPage {
+    fn drop(&mut self) {
+        if !self.answered {
+            let _ = self.page.send(ClipboardRequest::Cancel { id: self.id });
+        }
+    }
 }
 
 struct WaitingRead<'a> {
@@ -1914,6 +1929,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_its_caller_gives_up_stops_the_page_asking_and_lets_the_next_read_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut page = core.open_terminal_page("emacs");
+        let given_up = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.read_clipboard("emacs").await }
+        });
+        let Some(ClipboardRequest::Read { id: asked, .. }) = page.requests.recv().await else {
+            panic!("the page was not asked to read");
+        };
+
+        given_up.abort();
+        let _ = given_up.await;
+
+        let Some(ClipboardRequest::Cancel { id: cancelled }) = page.requests.recv().await else {
+            panic!("the page was not told to stop asking");
+        };
+        assert_eq!(asked, cancelled);
+        let next = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.read_clipboard("emacs").await }
+        });
+        let Some(ClipboardRequest::Read { answer, .. }) = page.requests.recv().await else {
+            panic!("the next read was refused");
+        };
+        answer.send(ClipboardAnswer::Text("next".into())).unwrap();
+        assert_eq!(next.await.unwrap(), Ok("next".into()));
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_after_one_typed_in_does_not_take_the_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut typed_in = core.open_terminal_page("emacs");
+        core.terminal_page_typed(typed_in.id);
+        let mut opened_later = core.open_terminal_page("emacs");
+
+        let copy = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.write_clipboard("emacs", "text".into()).await }
+        });
+
+        let Some(ClipboardRequest::Write { answer, .. }) = typed_in.requests.recv().await else {
+            panic!("the page typed in was not asked to write");
+        };
+        answer.send(ClipboardAnswer::Written).unwrap();
+        assert_eq!(copy.await.unwrap(), Ok(()));
+        assert!(opened_later.requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn a_copy_over_one_megabyte_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let core = core_in(&dir);
@@ -1964,7 +2031,8 @@ impl Core {
             id,
             OpenPage {
                 session: session.to_string(),
-                last_typed: Instant::now(),
+                opened: Instant::now(),
+                last_typed: None,
                 requests: sender,
             },
         );
@@ -1973,7 +2041,7 @@ impl Core {
 
     pub fn terminal_page_typed(&self, page: u64) {
         if let Some(open) = self.pages().open.get_mut(&page) {
-            open.last_typed = Instant::now();
+            open.last_typed = Some(Instant::now());
         }
     }
 
@@ -1991,13 +2059,18 @@ impl Core {
         let id = self.clipboard_ids.fetch_add(1, Ordering::SeqCst);
         let (answer, answered) = oneshot::channel();
         page.send(request(id, answer)).map_err(|_| no_page())?;
+        let mut asked = AskedPage {
+            page,
+            id,
+            answered: false,
+        };
         match tokio::time::timeout(CLIPBOARD_ANSWER_WAIT, answered).await {
-            Ok(Ok(answer)) => Ok(answer),
-            Ok(Err(_)) => Err("the terminal page closed before it answered".into()),
-            Err(_) => {
-                let _ = page.send(ClipboardRequest::Cancel { id });
-                Err(NO_ANSWER.into())
+            Ok(Ok(answer)) => {
+                asked.answered = true;
+                Ok(answer)
             }
+            Ok(Err(_)) => Err("the terminal page closed before it answered".into()),
+            Err(_) => Err(NO_ANSWER.into()),
         }
     }
 
@@ -2006,7 +2079,7 @@ impl Core {
             .open
             .values()
             .filter(|page| page.session == session)
-            .max_by_key(|page| page.last_typed)
+            .max_by_key(|page| (page.last_typed, page.opened))
             .map(|page| page.requests.clone())
     }
 

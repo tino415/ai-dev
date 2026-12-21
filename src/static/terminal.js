@@ -231,7 +231,6 @@
   }
 
   root.addEventListener('keydown', noteTyping, true);
-  root.addEventListener('input', noteTyping, true);
 
   keys.addEventListener('pointerdown', event => event.preventDefault());
   keys.addEventListener('click', event => {
