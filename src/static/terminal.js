@@ -5,7 +5,7 @@
   const keys = byId('keys');
   const encoder = new TextEncoder();
   const RESIZE_SETTLE_MS = 150;
-  const ANDROID = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
+  let android = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
   const DEL = '\x7f';
   const ANDROID_KEYDOWN = 229;
   const SEQUENCES = {
@@ -90,7 +90,7 @@
     term.onData(type);
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
-    if (ANDROID) endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
+    endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
@@ -104,9 +104,12 @@
     let composing = false;
     let lastKeyCode = null;
     const beforeXterm = (name, handle) => screen.addEventListener(name, event => {
-      if (event.target === keyboard) handle(event);
+      if (android && event.target === keyboard) handle(event);
     }, true);
 
+    screen.addEventListener('keydown', event => {
+      if (isAndroidsKeyboard(event)) android = true;
+    }, true);
     beforeXterm('keydown', event => {
       lastKeyCode = event.keyCode;
       if (event.keyCode !== ANDROID_KEYDOWN) return;
@@ -143,6 +146,10 @@
       sent = keyboard.value;
       keyboard.focus();
     };
+  }
+
+  function isAndroidsKeyboard(keydown) {
+    return keydown.keyCode === ANDROID_KEYDOWN && keydown.key === 'Unidentified';
   }
 
   function keystrokesFrom(sent, current) {
@@ -210,6 +217,11 @@
     if (response.type === 'opaqueredirect' || response.ok) return location.reload();
     form.querySelector('button').disabled = false;
     byId('start-error').textContent = response instanceof Error ? response.message : await response.text();
+  });
+
+  const visible = window.visualViewport;
+  visible?.addEventListener('resize', () => {
+    root.style.setProperty('--visible-height', `${visible.height}px`);
   });
 
   if (root.dataset.state !== 'stopped') {

@@ -7,7 +7,7 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, ImeSetCompositionParams,
+    DispatchKeyEventParams, DispatchKeyEventType, ImeSetCompositionParams, InsertTextParams,
 };
 use chromiumoxide::cdp::browser_protocol::web_authn::{
     AddVirtualAuthenticatorParams, AuthenticatorProtocol, AuthenticatorTransport, EnableParams,
@@ -974,6 +974,91 @@ async fn on_android_a_key_of_a_hardware_keyboard_reaches_the_terminal_once() {
 const ANDROID_CHROME: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
+const DESKTOP_CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+async fn open_the_terminal_with_a_desktop_user_agent(ui: &Ui, server: &Server) {
+    create_bash_session(ui, server, "sh").await;
+    ui.page
+        .execute(SetUserAgentOverrideParams::new(DESKTOP_CHROME))
+        .await
+        .unwrap();
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until(
+        "the terminal connected",
+        "document.getElementById('terminal').dataset.state === 'connected'",
+    )
+    .await;
+    ui.click(".xterm").await;
+}
+
+async fn input_method_keydown(ui: &Ui, key: &str) {
+    let keydown = DispatchKeyEventParams::builder()
+        .r#type(DispatchKeyEventType::RawKeyDown)
+        .key(key)
+        .windows_virtual_key_code(229)
+        .build()
+        .unwrap();
+    ui.page.execute(keydown).await.unwrap();
+}
+
+async fn compose(ui: &Ui, words: &[&str]) {
+    for composed in words {
+        let letters = composed.chars().count() as i64;
+        ui.page
+            .execute(ImeSetCompositionParams::new(*composed, letters, letters))
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn in_desktop_site_mode_androids_keyboard_types_each_letter_while_it_composes() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_with_a_desktop_user_agent(&ui, &server).await;
+
+    input_method_keydown(&ui, "Unidentified").await;
+    compose(&ui, &["h", "he", "hel"]).await;
+
+    ui.wait_until(
+        "hel after the prompt while the word is still composed",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ hel'))",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_desktop_input_method_types_its_word_only_when_it_commits() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_with_a_desktop_user_agent(&ui, &server).await;
+
+    input_method_keydown(&ui, "Process").await;
+    compose(&ui, &["h", "he"]).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let prompt_rows: Vec<String> = ui
+        .eval(
+            "[...document.querySelectorAll('.xterm-rows > div')].map(row => row.textContent.trimEnd()).filter(row => row.includes('$'))",
+        )
+        .await;
+    assert!(
+        !prompt_rows.is_empty() && prompt_rows.iter().all(|row| row.ends_with('$')),
+        "the composed word reached the terminal before the commit: {prompt_rows:?}"
+    );
+    ui.page.execute(InsertTextParams::new("he")).await.unwrap();
+    ui.wait_until(
+        "he after the prompt once the word is committed",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.trimEnd().endsWith('$ he'))",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn on_a_phone_the_key_row_sits_inside_the_window_below_the_terminal() {
     let _one = ONE_BROWSER_AT_A_TIME
@@ -1009,6 +1094,36 @@ async fn on_a_phone_the_key_row_sits_inside_the_window_below_the_terminal() {
         at("xterm_bottom") <= at("keys_top"),
         "the terminal covers the key row: {layout}"
     );
+}
+
+#[tokio::test]
+async fn on_a_phone_the_key_row_sits_above_a_keyboard_that_only_shrinks_the_visible_area() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let phone = SetDeviceMetricsOverrideParams::new(390, 844, 2.0, true);
+    ui.page.execute(phone).await.unwrap();
+
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until(
+        "the terminal connected",
+        "document.getElementById('terminal').dataset.state === 'connected'",
+    )
+    .await;
+    let _: bool = ui
+        .eval(
+            "(() => { Object.defineProperty(visualViewport, 'height', { value: 500 }); \
+             visualViewport.dispatchEvent(new Event('resize')); return true; })()",
+        )
+        .await;
+
+    ui.wait_until(
+        "the key row above the keyboard",
+        "document.getElementById('keys').getBoundingClientRect().bottom <= 500",
+    )
+    .await;
 }
 
 #[tokio::test]
