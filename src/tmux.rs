@@ -55,6 +55,7 @@ impl Tmux {
         let _ = self
             .run(&["kill-session", "-t", &exact_session(session)])
             .await;
+        let named = format!("AI_DEV_SESSION={session}");
         let (cols, rows) = (
             DETACHED_SIZE.cols.to_string(),
             DETACHED_SIZE.rows.to_string(),
@@ -69,6 +70,8 @@ impl Tmux {
             ";",
             "new-session",
             "-d",
+            "-e",
+            &named,
             "-s",
             session,
             "-x",

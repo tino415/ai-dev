@@ -16,6 +16,9 @@
   let socket = null;
   let ctrl = false;
   let endTheKeyboardsWord = () => {};
+  let askingToRead = null;
+  let waitingCopy = null;
+  const writing = new Set();
 
   function show(state, text) {
     root.dataset.state = state;
@@ -41,6 +44,10 @@
 
   function type(data) {
     sendBytes(encoder.encode(withStickyCtrl(data)));
+  }
+
+  function noteTyping() {
+    if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ typed: true }));
   }
 
   function sendSize() {
@@ -160,6 +167,69 @@
     return DEL.repeat(was.length - kept) + now.slice(kept).join('');
   }
 
+  function answerClipboard(request) {
+    if ('write' in request) {
+      writeToTheClipboard(request.id, request.write);
+    } else if (request.read) {
+      askToRead(request.id);
+    } else if (request.cancel) {
+      writing.delete(request.id);
+      if (askingToRead === request.id) stopAskingToRead();
+      if (waitingCopy?.id === request.id) stopAskingToCopy();
+    }
+  }
+
+  function writeToTheClipboard(id, text) {
+    writing.add(id);
+    navigator.clipboard.writeText(text).then(
+      () => {
+        replaceTheWaitingCopy();
+        if (writing.delete(id)) replyToClipboard(id, { ok: true });
+      },
+      error => {
+        if (!writing.delete(id)) return;
+        if (error?.name === 'NotAllowedError') askToCopy(id, text);
+        else replyToClipboard(id, { error: refusal(error) });
+      },
+    );
+  }
+
+  function askToCopy(id, text) {
+    replaceTheWaitingCopy();
+    waitingCopy = { id, text };
+    byId('clipboard-copy').hidden = false;
+  }
+
+  function replaceTheWaitingCopy() {
+    if (waitingCopy) replyToClipboard(waitingCopy.id, { error: 'replaced' });
+    stopAskingToCopy();
+  }
+
+  function stopAskingToCopy() {
+    waitingCopy = null;
+    byId('clipboard-copy').hidden = true;
+  }
+
+  function askToRead(id) {
+    askingToRead = id;
+    byId('clipboard-ask').hidden = false;
+  }
+
+  function stopAskingToRead() {
+    askingToRead = null;
+    byId('clipboard-ask').hidden = true;
+  }
+
+  function replyToClipboard(id, answer) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ clipboard: { id, ...answer } }));
+    }
+  }
+
+  function refusal(error) {
+    return error?.message || String(error);
+  }
+
   function connect() {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     const path = `/sessions/${encodeURIComponent(root.dataset.session)}/terminal/socket`;
@@ -177,6 +247,7 @@
       if (typeof data !== 'string') return term.write(new Uint8Array(data));
       const message = JSON.parse(data);
       if ('running_block' in message) showRunningBlock(message.running_block);
+      if (message.clipboard) answerClipboard(message.clipboard);
       if (message.session === 'stopped') {
         stopped = true;
         sessionStopped();
@@ -184,20 +255,62 @@
     };
     socket.onclose = async () => {
       socket = null;
+      stopAskingToRead();
+      stopAskingToCopy();
+      writing.clear();
       if (stopped || root.dataset.state === 'closed') return;
       if (!opened && await sessionIsStopped()) sessionStopped();
       else disconnected();
     };
   }
 
+  root.addEventListener('keydown', noteTyping, true);
+
   keys.addEventListener('pointerdown', event => event.preventDefault());
   keys.addEventListener('click', event => {
     const key = event.target.closest('button')?.dataset.key;
     if (!key) return;
+    noteTyping();
     endTheKeyboardsWord();
     if (key === 'ctrl') setCtrl(!ctrl);
     else type(SEQUENCES[key] ?? key);
     term.focus();
+  });
+
+  for (const bar of document.querySelectorAll('.clipboard-ask')) {
+    bar.addEventListener('pointerdown', event => event.preventDefault());
+  }
+
+  byId('clipboard-copy-now').addEventListener('click', () => {
+    const copy = waitingCopy;
+    stopAskingToCopy();
+    if (copy === null) return;
+    navigator.clipboard.writeText(copy.text).then(
+      () => replyToClipboard(copy.id, { ok: true }),
+      error => replyToClipboard(copy.id, { error: refusal(error) }),
+    );
+  });
+
+  byId('clipboard-dismiss').addEventListener('click', () => {
+    const copy = waitingCopy;
+    stopAskingToCopy();
+    if (copy !== null) replyToClipboard(copy.id, { error: 'dismissed' });
+  });
+
+  byId('clipboard-allow').addEventListener('click', () => {
+    const id = askingToRead;
+    stopAskingToRead();
+    if (id === null) return;
+    navigator.clipboard.readText().then(
+      text => replyToClipboard(id, { text }),
+      error => replyToClipboard(id, { error: refusal(error) }),
+    );
+  });
+
+  byId('clipboard-deny').addEventListener('click', () => {
+    const id = askingToRead;
+    stopAskingToRead();
+    if (id !== null) replyToClipboard(id, { error: 'denied' });
   });
 
   byId('close').addEventListener('click', () => {

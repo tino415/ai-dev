@@ -1,12 +1,12 @@
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::model::*;
 use crate::sessions::{self, Folder};
@@ -34,6 +34,101 @@ const BUTTON_FILE: &str = "buttons.json";
 const SESSIONS_DIR: &str = "sessions";
 const STATE_WITH_SESSIONS: &str = "state-with-sessions.json";
 pub const UNKNOWN_SESSION: &str = "unknown session";
+pub const CLIPBOARD_ANSWER_WAIT: Duration = Duration::from_secs(30);
+pub const LARGEST_COPY: usize = 1024 * 1024;
+pub const COPY_TOO_LARGE: &str = "text over 1 MB is not copied";
+const NO_ANSWER: &str = "no answer from the terminal page within 30 seconds";
+const ANOTHER_READ_WAITS: &str = "another clipboard read is waiting for its answer";
+
+pub enum ClipboardRequest {
+    Write {
+        id: u64,
+        text: String,
+        answer: oneshot::Sender<ClipboardAnswer>,
+    },
+    Read {
+        id: u64,
+        answer: oneshot::Sender<ClipboardAnswer>,
+    },
+    Cancel {
+        id: u64,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClipboardAnswer {
+    Written,
+    Text(String),
+    Denied,
+    Dismissed,
+    Replaced,
+    Refused(String),
+}
+
+impl ClipboardAnswer {
+    fn into_error(self) -> String {
+        match self {
+            ClipboardAnswer::Denied => "the clipboard read was denied".into(),
+            ClipboardAnswer::Dismissed => "the copy was dismissed".into(),
+            ClipboardAnswer::Replaced => {
+                "a newer copy took its place before Copy was tapped".into()
+            }
+            ClipboardAnswer::Refused(reason) => {
+                format!("the browser refused the clipboard: {reason}")
+            }
+            ClipboardAnswer::Written | ClipboardAnswer::Text(_) => {
+                "the terminal page answered another request".into()
+            }
+        }
+    }
+}
+
+pub struct TerminalPage {
+    pub id: u64,
+    pub requests: mpsc::UnboundedReceiver<ClipboardRequest>,
+}
+
+struct OpenPage {
+    session: String,
+    opened: Instant,
+    last_typed: Option<Instant>,
+    requests: mpsc::UnboundedSender<ClipboardRequest>,
+}
+
+#[derive(Default)]
+struct TerminalPages {
+    open: HashMap<u64, OpenPage>,
+    sessions_reading: HashSet<String>,
+}
+
+struct AskedPage {
+    page: mpsc::UnboundedSender<ClipboardRequest>,
+    id: u64,
+    answered: bool,
+}
+
+impl Drop for AskedPage {
+    fn drop(&mut self) {
+        if !self.answered {
+            let _ = self.page.send(ClipboardRequest::Cancel { id: self.id });
+        }
+    }
+}
+
+struct WaitingRead<'a> {
+    pages: &'a Mutex<TerminalPages>,
+    session: String,
+}
+
+impl Drop for WaitingRead<'_> {
+    fn drop(&mut self) {
+        self.pages
+            .lock()
+            .expect("terminal pages")
+            .sessions_reading
+            .remove(&self.session);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -88,6 +183,8 @@ pub struct Core {
     one_off_file_lock: Mutex<()>,
     changes: broadcast::Sender<Change>,
     changes_sent: AtomicU64,
+    terminal_pages: Mutex<TerminalPages>,
+    clipboard_ids: AtomicU64,
 }
 
 struct Marker {
@@ -175,6 +272,8 @@ impl Core {
             one_off_file_lock: Mutex::new(()),
             changes: broadcast::channel(CHANGES_BUFFERED).0,
             changes_sent: AtomicU64::new(0),
+            terminal_pages: Mutex::new(TerminalPages::default()),
+            clipboard_ids: AtomicU64::new(0),
         };
         Ok(Arc::new(core))
     }
@@ -1783,6 +1882,225 @@ mod tests {
             output,
             "before\n‹full-screen program, screen not kept›\nafter"
         );
+    }
+
+    fn core_in(dir: &tempfile::TempDir) -> Arc<Core> {
+        Core::open(dir.path(), "http://localhost", "unused").unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_clipboard_read_nobody_answers_fails_after_thirty_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut page = core.open_terminal_page("emacs");
+        let asked_at = tokio::time::Instant::now();
+
+        let read = core.read_clipboard("emacs").await;
+
+        assert_eq!(
+            read,
+            Err("no answer from the terminal page within 30 seconds".into())
+        );
+        assert_eq!(asked_at.elapsed(), Duration::from_secs(30));
+        let Ok(ClipboardRequest::Read { id: asked, .. }) = page.requests.try_recv() else {
+            panic!("the page was not asked to read");
+        };
+        let Ok(ClipboardRequest::Cancel { id: cancelled }) = page.requests.try_recv() else {
+            panic!("the page was not told to stop asking");
+        };
+        assert_eq!(asked, cancelled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_read_while_one_waits_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut page = core.open_terminal_page("emacs");
+        let first = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.read_clipboard("emacs").await }
+        });
+        let Some(ClipboardRequest::Read { answer, .. }) = page.requests.recv().await else {
+            panic!("the page was not asked to read");
+        };
+
+        let second = core.read_clipboard("emacs").await;
+
+        assert_eq!(
+            second,
+            Err("another clipboard read is waiting for its answer".into())
+        );
+        answer.send(ClipboardAnswer::Text("first".into())).unwrap();
+        assert_eq!(first.await.unwrap(), Ok("first".into()));
+    }
+
+    #[tokio::test]
+    async fn a_read_its_caller_gives_up_stops_the_page_asking_and_lets_the_next_read_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut page = core.open_terminal_page("emacs");
+        let given_up = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.read_clipboard("emacs").await }
+        });
+        let Some(ClipboardRequest::Read { id: asked, .. }) = page.requests.recv().await else {
+            panic!("the page was not asked to read");
+        };
+
+        given_up.abort();
+        let _ = given_up.await;
+
+        let Some(ClipboardRequest::Cancel { id: cancelled }) = page.requests.recv().await else {
+            panic!("the page was not told to stop asking");
+        };
+        assert_eq!(asked, cancelled);
+        let next = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.read_clipboard("emacs").await }
+        });
+        let Some(ClipboardRequest::Read { answer, .. }) = page.requests.recv().await else {
+            panic!("the next read was refused");
+        };
+        answer.send(ClipboardAnswer::Text("next".into())).unwrap();
+        assert_eq!(next.await.unwrap(), Ok("next".into()));
+    }
+
+    #[tokio::test]
+    async fn a_page_opened_after_one_typed_in_does_not_take_the_clipboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut typed_in = core.open_terminal_page("emacs");
+        core.terminal_page_typed(typed_in.id);
+        let mut opened_later = core.open_terminal_page("emacs");
+
+        let copy = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.write_clipboard("emacs", "text".into()).await }
+        });
+
+        let Some(ClipboardRequest::Write { answer, .. }) = typed_in.requests.recv().await else {
+            panic!("the page typed in was not asked to write");
+        };
+        answer.send(ClipboardAnswer::Written).unwrap();
+        assert_eq!(copy.await.unwrap(), Ok(()));
+        assert!(opened_later.requests.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_copy_over_one_megabyte_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+        let mut page = core.open_terminal_page("emacs");
+
+        let copy = core
+            .write_clipboard("emacs", "x".repeat(1024 * 1024 + 1))
+            .await;
+
+        assert_eq!(copy, Err("text over 1 MB is not copied".into()));
+        assert!(page.requests.try_recv().is_err());
+    }
+}
+
+impl Core {
+    pub async fn write_clipboard(&self, session: &str, text: String) -> Result<()> {
+        if text.len() > LARGEST_COPY {
+            return Err(COPY_TOO_LARGE.into());
+        }
+        let answer = self
+            .ask_the_page_typed_in_last(session, |id, answer| ClipboardRequest::Write {
+                id,
+                text,
+                answer,
+            })
+            .await?;
+        match answer {
+            ClipboardAnswer::Written => Ok(()),
+            other => Err(other.into_error()),
+        }
+    }
+
+    pub async fn read_clipboard(&self, session: &str) -> Result<String> {
+        let _waiting = self.the_only_read_waiting_in(session)?;
+        let answer = self
+            .ask_the_page_typed_in_last(session, |id, answer| ClipboardRequest::Read { id, answer })
+            .await?;
+        match answer {
+            ClipboardAnswer::Text(text) => Ok(text),
+            other => Err(other.into_error()),
+        }
+    }
+
+    pub fn open_terminal_page(&self, session: &str) -> TerminalPage {
+        let id = self.clipboard_ids.fetch_add(1, Ordering::SeqCst);
+        let (sender, requests) = mpsc::unbounded_channel();
+        self.pages().open.insert(
+            id,
+            OpenPage {
+                session: session.to_string(),
+                opened: Instant::now(),
+                last_typed: None,
+                requests: sender,
+            },
+        );
+        TerminalPage { id, requests }
+    }
+
+    pub fn terminal_page_typed(&self, page: u64) {
+        if let Some(open) = self.pages().open.get_mut(&page) {
+            open.last_typed = Some(Instant::now());
+        }
+    }
+
+    pub fn close_terminal_page(&self, page: u64) {
+        self.pages().open.remove(&page);
+    }
+
+    async fn ask_the_page_typed_in_last(
+        &self,
+        session: &str,
+        request: impl FnOnce(u64, oneshot::Sender<ClipboardAnswer>) -> ClipboardRequest,
+    ) -> Result<ClipboardAnswer> {
+        let no_page = || format!("no terminal page is open on session {session}");
+        let page = self.page_typed_in_last(session).ok_or_else(no_page)?;
+        let id = self.clipboard_ids.fetch_add(1, Ordering::SeqCst);
+        let (answer, answered) = oneshot::channel();
+        page.send(request(id, answer)).map_err(|_| no_page())?;
+        let mut asked = AskedPage {
+            page,
+            id,
+            answered: false,
+        };
+        match tokio::time::timeout(CLIPBOARD_ANSWER_WAIT, answered).await {
+            Ok(Ok(answer)) => {
+                asked.answered = true;
+                Ok(answer)
+            }
+            Ok(Err(_)) => Err("the terminal page closed before it answered".into()),
+            Err(_) => Err(NO_ANSWER.into()),
+        }
+    }
+
+    fn page_typed_in_last(&self, session: &str) -> Option<mpsc::UnboundedSender<ClipboardRequest>> {
+        self.pages()
+            .open
+            .values()
+            .filter(|page| page.session == session)
+            .max_by_key(|page| (page.last_typed, page.opened))
+            .map(|page| page.requests.clone())
+    }
+
+    fn the_only_read_waiting_in(&self, session: &str) -> Result<WaitingRead<'_>> {
+        if !self.pages().sessions_reading.insert(session.to_string()) {
+            return Err(ANOTHER_READ_WAITS.into());
+        }
+        Ok(WaitingRead {
+            pages: &self.terminal_pages,
+            session: session.to_string(),
+        })
+    }
+
+    fn pages(&self) -> MutexGuard<'_, TerminalPages> {
+        self.terminal_pages.lock().expect("terminal pages")
     }
 }
 
