@@ -16,16 +16,22 @@ const STYLE: &str = r#"
 .keys { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
 .keys button { flex: 1 0 13%; padding: 8px 0; }
 .keys button.on { background: var(--agent); border-color: var(--agent); color: #fff; }
-.clipboard-ask { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; border-top: 1px solid var(--line); }
+.clipboard-asks { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; }
+.clipboard-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; border-top: 1px solid var(--line); }
 .clipboard-ask span { flex: 1 1 180px; }
 .ended-note { display: grid; gap: 12px; justify-items: center; padding: 24px 12px; text-align: center; color: var(--muted); }
 [hidden] { display: none !important; }
 "#;
 
-const CLIPBOARD_ASK: &str = "<div class=\"clipboard-ask\" id=\"clipboard-ask\" hidden>\
+const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
+<div class=\"clipboard-ask\" id=\"clipboard-copy\" hidden>\
+<span>A program in this session copied text. Tap Copy to put it on this device's clipboard.</span>\
+<button type=\"button\" class=\"no\" id=\"clipboard-dismiss\">Dismiss</button>\
+<button type=\"button\" class=\"ok\" id=\"clipboard-copy-now\">Copy</button></div>\
+<div class=\"clipboard-ask\" id=\"clipboard-ask\" hidden>\
 <span>A program in this session asks to read this device's clipboard.</span>\
 <button type=\"button\" class=\"no\" id=\"clipboard-deny\">Deny</button>\
-<button type=\"button\" class=\"ok\" id=\"clipboard-allow\">Allow once</button></div>";
+<button type=\"button\" class=\"ok\" id=\"clipboard-allow\">Allow once</button></div></div>";
 
 const KEYS: [(&str, &str); 14] = [
     ("esc", "Esc"),
@@ -71,7 +77,7 @@ pub fn page(session: &str, running: bool) -> String {
 <div class=\"thead\"><span class=\"{dot}\" id=\"dot\"></span><b>{name}</b>\
 <span class=\"policy\" id=\"connection\">{connection}</span><button type=\"button\" id=\"close\">Close</button></div>\
 <div class=\"banner\" id=\"banner\" hidden></div>\
-<div class=\"screen\" id=\"screen\"{hidden_while_stopped}>{CLIPBOARD_ASK}</div>\
+<div class=\"screen\" id=\"screen\"{hidden_while_stopped}>{CLIPBOARD_ASKS}</div>\
 <div class=\"keys\" id=\"keys\"{hidden_while_stopped}>{keys}</div>\
 <div class=\"ended-note\" id=\"stopped\"{hidden_while_running}>The session is not running.\
 <form method=\"post\" action=\"/sessions/{name}/start\" id=\"start\"><button class=\"primary\">Start session</button></form>\

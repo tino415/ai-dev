@@ -2199,6 +2199,21 @@ const COUNT_CLIPBOARD_READS: &str = "(() => { window.reads = 0; \
      navigator.clipboard.readText = () => { window.reads += 1; return read(); }; return true; })()";
 const KEEP_WRITES_ON_THE_PAGE: &str = "(() => { window.written = undefined; \
      navigator.clipboard.writeText = async text => { window.written = text; }; return true; })()";
+const CLIPBOARD_ASKS_TO_COPY: &str = "!document.getElementById('clipboard-copy').hidden";
+const CLIPBOARD_ASKS_NO_COPY: &str = "document.getElementById('clipboard-copy').hidden";
+const REFUSE_WRITES_OUTSIDE_A_TAP: &str = "(() => { window.written = undefined; \
+     navigator.clipboard.writeText = async text => { \
+       if (window.event?.type !== 'click') throw new DOMException('Write permission denied.', 'NotAllowedError'); \
+       window.written = text; }; return true; })()";
+const REFUSE_WRITES_A_SECOND_LATER: &str = "(() => { window.written = undefined; \
+     window.attempts = 0; window.refused = false; \
+     navigator.clipboard.writeText = () => { window.attempts += 1; \
+       return new Promise((_, reject) => setTimeout(() => { \
+         reject(new DOMException('Write permission denied.', 'NotAllowedError')); \
+         setTimeout(() => { window.refused = true; }, 0); }, 1000)); }; return true; })()";
+const REFUSE_WRITES_BY_POLICY: &str = "(() => { window.written = undefined; \
+     navigator.clipboard.writeText = async () => { \
+       throw new DOMException('Blocked by policy.', 'SecurityError'); }; return true; })()";
 
 async fn grant_the_clipboard(ui: &Ui, server: &Server) {
     for permission in ["clipboard-read", "clipboard-write"] {
@@ -2237,13 +2252,20 @@ fn ai_dev_in_session(server: &Server, session: &str, command: &str) -> tokio::pr
     ai_dev
 }
 
-async fn ai_dev_copy(server: &Server, session: &str, text: &str) -> std::process::Output {
+fn ai_dev_copy(
+    server: &Server,
+    session: &str,
+    text: &str,
+) -> tokio::task::JoinHandle<std::process::Output> {
     use tokio::io::AsyncWriteExt;
     let mut copy = ai_dev_in_session(server, session, "copy").spawn().unwrap();
     let mut stdin = copy.stdin.take().unwrap();
-    stdin.write_all(text.as_bytes()).await.unwrap();
-    drop(stdin);
-    copy.wait_with_output().await.unwrap()
+    let text = text.to_string();
+    tokio::spawn(async move {
+        stdin.write_all(text.as_bytes()).await.unwrap();
+        drop(stdin);
+        copy.wait_with_output().await.unwrap()
+    })
 }
 
 fn ai_dev_paste(server: &Server, session: &str) -> tokio::task::JoinHandle<std::process::Output> {
@@ -2284,7 +2306,7 @@ async fn ai_dev_copy_puts_its_stdin_on_the_clipboard_of_the_open_terminal_page()
     create_bash_session(&ui, &server, "sh").await;
     open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
 
-    let copy = ai_dev_copy(&server, "sh", "copied in emacs").await;
+    let copy = ai_dev_copy(&server, "sh", "copied in emacs").await.unwrap();
 
     assert!(copy.status.success(), "{}", stderr_of(&copy));
     let clipboard: String = ui.eval("navigator.clipboard.readText()").await;
@@ -2381,6 +2403,163 @@ async fn enter_typed_while_the_bar_is_up_goes_to_the_terminal_and_allows_nothing
 }
 
 #[tokio::test]
+async fn a_copy_the_browser_refuses_waits_for_a_tap_on_copy() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_OUTSIDE_A_TAP).await;
+
+    let copy = ai_dev_copy(&server, "sh", "copied without a tap");
+    ui.wait_until("the page asks for a tap to copy", CLIPBOARD_ASKS_TO_COPY)
+        .await;
+    assert_eq!(
+        ui.text("#clipboard-copy span").await,
+        "A program in this session copied text. Tap Copy to put it on this device's clipboard."
+    );
+    assert_eq!(ui.text("#clipboard-dismiss").await, "Dismiss");
+    assert_eq!(ui.text("#clipboard-copy-now").await, "Copy");
+    assert_eq!(written_on(&ui.page).await, "nothing");
+    assert!(!copy.is_finished(), "the copy ended before the tap");
+    ui.click("#clipboard-copy-now").await;
+    let copied = copy.await.unwrap();
+
+    assert!(copied.status.success(), "{}", stderr_of(&copied));
+    assert_eq!(written_on(&ui.page).await, "copied without a tap");
+    ui.wait_until("the copy bar went away", CLIPBOARD_ASKS_NO_COPY)
+        .await;
+}
+
+#[tokio::test]
+async fn dismiss_fails_ai_dev_copy_and_copies_nothing() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_OUTSIDE_A_TAP).await;
+
+    let copy = ai_dev_copy(&server, "sh", "never copied");
+    ui.wait_until("the page asks for a tap to copy", CLIPBOARD_ASKS_TO_COPY)
+        .await;
+    ui.click("#clipboard-dismiss").await;
+    let copied = copy.await.unwrap();
+
+    assert_eq!(copied.status.code(), Some(1));
+    assert_eq!(stderr_of(&copied), "ai-dev copy: the copy was dismissed\n");
+    assert_eq!(written_on(&ui.page).await, "nothing");
+    ui.wait_until("the copy bar went away", CLIPBOARD_ASKS_NO_COPY)
+        .await;
+}
+
+#[tokio::test]
+async fn a_newer_copy_takes_the_place_of_one_waiting_for_a_tap() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_OUTSIDE_A_TAP).await;
+    let first = ai_dev_copy(&server, "sh", "the first copy");
+    ui.wait_until("the page asks for a tap to copy", CLIPBOARD_ASKS_TO_COPY)
+        .await;
+
+    let second = ai_dev_copy(&server, "sh", "the second copy");
+    let replaced = first.await.unwrap();
+    ui.click("#clipboard-copy-now").await;
+    let copied = second.await.unwrap();
+
+    assert_eq!(replaced.status.code(), Some(1));
+    assert_eq!(
+        stderr_of(&replaced),
+        "ai-dev copy: a newer copy took its place before Copy was tapped\n"
+    );
+    assert!(copied.status.success(), "{}", stderr_of(&copied));
+    assert_eq!(written_on(&ui.page).await, "the second copy");
+}
+
+#[tokio::test]
+async fn a_copy_accepted_at_once_takes_the_place_of_one_waiting_for_a_tap() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_OUTSIDE_A_TAP).await;
+    let first = ai_dev_copy(&server, "sh", "the first copy");
+    ui.wait_until("the page asks for a tap to copy", CLIPBOARD_ASKS_TO_COPY)
+        .await;
+    let _: bool = ui.eval(KEEP_WRITES_ON_THE_PAGE).await;
+
+    let second = ai_dev_copy(&server, "sh", "the second copy").await.unwrap();
+    let replaced = first.await.unwrap();
+
+    assert!(second.status.success(), "{}", stderr_of(&second));
+    assert_eq!(
+        stderr_of(&replaced),
+        "ai-dev copy: a newer copy took its place before Copy was tapped\n"
+    );
+    assert_eq!(written_on(&ui.page).await, "the second copy");
+    ui.wait_until("the copy bar went away", CLIPBOARD_ASKS_NO_COPY)
+        .await;
+}
+
+#[tokio::test]
+async fn a_copy_whose_caller_left_before_the_refusal_asks_for_no_tap() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_A_SECOND_LATER).await;
+    let mut copy = ai_dev_in_session(&server, "sh", "copy").spawn().unwrap();
+    {
+        use tokio::io::AsyncWriteExt;
+        let mut stdin = copy.stdin.take().unwrap();
+        stdin
+            .write_all(b"copied by a caller that left")
+            .await
+            .unwrap();
+    }
+    ui.wait_until("the page tried to write", "window.attempts === 1")
+        .await;
+
+    copy.kill().await.unwrap();
+    ui.wait_until("the browser refused the write", "window.refused")
+        .await;
+
+    assert!(
+        ui.eval::<bool>(CLIPBOARD_ASKS_NO_COPY).await,
+        "the page asks for a tap nobody waits for"
+    );
+}
+
+#[tokio::test]
+async fn a_copy_the_browser_refuses_for_another_reason_fails_at_once() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    let _: bool = ui.eval(REFUSE_WRITES_BY_POLICY).await;
+
+    let copied = ai_dev_copy(&server, "sh", "never copied").await.unwrap();
+
+    assert_eq!(
+        stderr_of(&copied),
+        "ai-dev copy: the browser refused the clipboard: Blocked by policy.\n"
+    );
+    assert!(ui.eval::<bool>(CLIPBOARD_ASKS_NO_COPY).await);
+}
+
+#[tokio::test]
 async fn ai_dev_paste_without_an_open_terminal_page_fails_at_once() {
     let server = Server::start();
     let started = Instant::now();
@@ -2429,7 +2608,7 @@ async fn of_two_pages_the_one_typed_in_last_gets_the_copy() {
             &a_row_reads(&format!("typed-{text}")),
         )
         .await;
-        let copy = ai_dev_copy(&server, "sh", text).await;
+        let copy = ai_dev_copy(&server, "sh", text).await.unwrap();
         assert!(copy.status.success(), "{}", stderr_of(&copy));
     }
 
@@ -2486,4 +2665,31 @@ async fn screenshots_of_terminal_clipboard_ask() {
 
     ui.click("#clipboard-deny").await;
     paste.await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_clipboard_copy() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(1280, 900, 1.0, false))
+        .await
+        .unwrap();
+    open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
+    type_into_the_terminal(&ui.page, "tmux set status off; PS1='$ '; clear").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    let _: bool = ui.eval(REFUSE_WRITES_OUTSIDE_A_TAP).await;
+    let copy = ai_dev_copy(&server, "sh", "copied without a tap");
+    ui.wait_until("the page asks for a tap to copy", CLIPBOARD_ASKS_TO_COPY)
+        .await;
+
+    ui.screenshot(&server, "terminal-clipboard-copy").await;
+
+    ui.click("#clipboard-dismiss").await;
+    copy.await.unwrap();
 }

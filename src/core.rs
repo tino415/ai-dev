@@ -60,6 +60,8 @@ pub enum ClipboardAnswer {
     Written,
     Text(String),
     Denied,
+    Dismissed,
+    Replaced,
     Refused(String),
 }
 
@@ -67,6 +69,10 @@ impl ClipboardAnswer {
     fn into_error(self) -> String {
         match self {
             ClipboardAnswer::Denied => "the clipboard read was denied".into(),
+            ClipboardAnswer::Dismissed => "the copy was dismissed".into(),
+            ClipboardAnswer::Replaced => {
+                "a newer copy took its place before Copy was tapped".into()
+            }
             ClipboardAnswer::Refused(reason) => {
                 format!("the browser refused the clipboard: {reason}")
             }

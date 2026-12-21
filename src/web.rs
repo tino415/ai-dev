@@ -904,6 +904,8 @@ impl ClipboardFrame {
         match (self.text, self.error) {
             (Some(text), _) => ClipboardAnswer::Text(text),
             (None, Some(error)) if error == "denied" => ClipboardAnswer::Denied,
+            (None, Some(error)) if error == "dismissed" => ClipboardAnswer::Dismissed,
+            (None, Some(error)) if error == "replaced" => ClipboardAnswer::Replaced,
             (None, Some(error)) => ClipboardAnswer::Refused(error),
             (None, None) if self.ok => ClipboardAnswer::Written,
             (None, None) => ClipboardAnswer::Refused("the page gave no answer".into()),

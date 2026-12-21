@@ -165,10 +165,11 @@ the passkey login and refuses a page from any origin but `AI_DEV_ORIGIN`.
 In a session, `ai-dev copy` puts its stdin on the clipboard of the device showing the session's
 terminal page, and `ai-dev paste` prints that clipboard. With several pages open, the one typed in
 last is used. A paste shows a bar on the page, and nothing is read until you choose **Allow once**;
-every paste asks again. Keys keep going to the terminal while the bar is up. Both commands fail with
-a reason when no terminal page is open, when you deny or do not answer within 30 seconds, or when the
-browser refuses. They reach ai-dev over a socket only you can open, so no agent calls them, but a
-block you approve can run them. Each session has its name in `AI_DEV_SESSION`.
+every paste asks again. When the browser refuses a copy without a tap, a bar asks you to tap **Copy**,
+and a newer copy takes the place of one still waiting. Keys keep going to the terminal while a bar is
+up. Both commands fail with a reason when no terminal page is open, when you deny or dismiss, when
+nobody answers within 30 seconds, or when the browser refuses. They reach ai-dev over a socket only
+you can open, so no agent calls them, but a block you approve can run them. Each session has its name in `AI_DEV_SESSION`.
 
 ## Buttons
 
