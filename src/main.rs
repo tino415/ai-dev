@@ -1,7 +1,9 @@
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_dev::auth::Auth;
+use ai_dev::clipboard;
 use ai_dev::core::Core;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7471";
@@ -13,7 +15,9 @@ async fn main() {
     let result = match std::env::args().nth(1).as_deref() {
         Some("serve") => serve().await,
         Some("enroll") => print_enroll_code(),
-        _ => Err("usage: ai-dev serve | enroll".to_string()),
+        Some("copy") => copy_stdin().map_err(|error| format!("ai-dev copy: {error}")),
+        Some("paste") => print_the_clipboard().map_err(|error| format!("ai-dev paste: {error}")),
+        _ => Err("usage: ai-dev serve | enroll | copy | paste".to_string()),
     };
     if let Err(error) = result {
         eprintln!("{error}");
@@ -43,6 +47,35 @@ fn print_enroll_code() -> Result<(), String> {
     ai_dev::core::create_private_dir(&dir)?;
     println!("{}", Auth::create_enroll_code(&dir)?);
     Ok(())
+}
+
+fn copy_stdin() -> Result<(), String> {
+    let session = session_of_this_terminal()?;
+    let mut text = Vec::new();
+    std::io::stdin()
+        .read_to_end(&mut text)
+        .map_err(|e| e.to_string())?;
+    clipboard::copy(
+        &data_dir(),
+        &session,
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+fn print_the_clipboard() -> Result<(), String> {
+    let text = clipboard::paste(&data_dir(), &session_of_this_terminal()?)?;
+    let mut stdout = std::io::stdout();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| e.to_string())
+}
+
+fn session_of_this_terminal() -> Result<String, String> {
+    std::env::var("AI_DEV_SESSION")
+        .ok()
+        .filter(|session| !session.is_empty())
+        .ok_or_else(|| "AI_DEV_SESSION is not set, run it inside an ai-dev session".to_string())
 }
 
 fn agent_token_file() -> PathBuf {
@@ -82,6 +115,12 @@ async fn serve() -> Result<(), String> {
             reaper.reap_idle_sessions().await;
         }
     });
+
+    let clipboard_requests = clipboard::listen(&clipboard::socket_path(&dir))?;
+    tokio::spawn(clipboard::answer_each_request(
+        clipboard_requests,
+        std::sync::Arc::clone(&core),
+    ));
 
     let listener = tokio::net::TcpListener::bind(&listen)
         .await

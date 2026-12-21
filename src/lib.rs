@@ -2,6 +2,7 @@ pub mod auth;
 pub mod block_view;
 pub mod blocks;
 pub mod buttons;
+pub mod clipboard;
 pub mod core;
 pub mod highlight;
 pub mod html;

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
@@ -26,7 +27,7 @@ use crate::auth::{Auth, PASSKEY_SCRIPT};
 use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
 use crate::buttons::{self, View};
-use crate::core::{Change, Core, ListedSession, VariableScope};
+use crate::core::{Change, ClipboardAnswer, ClipboardRequest, Core, ListedSession, VariableScope};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
 use crate::sessions::{Contents, Folder, setup_lines};
@@ -884,6 +885,61 @@ impl From<SizeFrame> for TerminalSize {
 #[derive(Deserialize)]
 struct PageFrame {
     resize: Option<SizeFrame>,
+    #[serde(default)]
+    typed: bool,
+    clipboard: Option<ClipboardFrame>,
+}
+
+#[derive(Deserialize)]
+struct ClipboardFrame {
+    id: u64,
+    #[serde(default)]
+    ok: bool,
+    text: Option<String>,
+    error: Option<String>,
+}
+
+impl ClipboardFrame {
+    fn answer(self) -> ClipboardAnswer {
+        match (self.text, self.error) {
+            (Some(text), _) => ClipboardAnswer::Text(text),
+            (None, Some(error)) if error == "denied" => ClipboardAnswer::Denied,
+            (None, Some(error)) => ClipboardAnswer::Refused(error),
+            (None, None) if self.ok => ClipboardAnswer::Written,
+            (None, None) => ClipboardAnswer::Refused("the page gave no answer".into()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClipboardAsks {
+    waiting: HashMap<u64, tokio::sync::oneshot::Sender<ClipboardAnswer>>,
+}
+
+impl ClipboardAsks {
+    fn frame_for(&mut self, request: ClipboardRequest) -> Message {
+        let clipboard = match request {
+            ClipboardRequest::Write { id, text, answer } => {
+                self.waiting.insert(id, answer);
+                json!({ "id": id, "write": text })
+            }
+            ClipboardRequest::Read { id, answer } => {
+                self.waiting.insert(id, answer);
+                json!({ "id": id, "read": true })
+            }
+            ClipboardRequest::Cancel { id } => {
+                self.waiting.remove(&id);
+                json!({ "id": id, "cancel": true })
+            }
+        };
+        state_frame(json!({ "clipboard": clipboard }))
+    }
+
+    fn answered(&mut self, frame: ClipboardFrame) {
+        if let Some(waiting) = self.waiting.remove(&frame.id) {
+            let _ = waiting.send(frame.answer());
+        }
+    }
 }
 
 async fn terminal_socket(
@@ -936,6 +992,8 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
     let mut bytes = vec![0u8; SCREEN_READ];
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = tokio::time::Instant::now();
+    let mut page = core.open_terminal_page(&session);
+    let mut clipboard = ClipboardAsks::default();
     send_within_deadline(
         &mut to_page,
         state_frame(json!({ "running_block": running_block })),
@@ -971,12 +1029,24 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                         }
                     }
                     Message::Text(text) => {
-                        if let Ok(PageFrame { resize: Some(size) }) = serde_json::from_str(&text) {
+                        let Ok(frame) = serde_json::from_str::<PageFrame>(&text) else { continue };
+                        if let Some(size) = frame.resize {
                             let _ = keyboard.resize(pty_size(size.into()));
+                        }
+                        if frame.typed {
+                            core.terminal_page_typed(page.id);
+                        }
+                        if let Some(answer) = frame.clipboard {
+                            clipboard.answered(answer);
                         }
                     }
                     Message::Close(_) => break,
                     Message::Ping(_) | Message::Pong(_) => {}
+                }
+            }
+            Some(request) = page.requests.recv() => {
+                if !send_within_deadline(&mut to_page, clipboard.frame_for(request)).await {
+                    break;
                 }
             }
             change = changes.recv() => {
@@ -999,6 +1069,7 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
             }
         }
     }
+    core.close_terminal_page(page.id);
     drop((screen, keyboard));
     core.detach_terminal(&session, client).await;
 }
