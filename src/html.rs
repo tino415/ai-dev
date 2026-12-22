@@ -73,7 +73,7 @@ pre .c { color: var(--muted); font-style: italic; }
 pre .n { color: var(--warn); }
 .label .lang { text-transform: none; letter-spacing: 0; }
 .label a.edit { float: right; text-transform: none; letter-spacing: 0; font-size: 12px; }
-pre.out { background: transparent; border: 1px dashed var(--line); }
+pre.out { background: transparent; border: 1px dashed var(--line); max-height: calc(20 * 1.4em + 22px); overflow-y: auto; }
 pre.out.failed { color: var(--bad); }
 pre.out.last-run { max-height: calc(14em + 22px); overflow-y: auto; }
 textarea.code { display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px; background: var(--code); color: var(--ink); border: 1px solid transparent; border-radius: 6px; font: 13px/1.4 ui-monospace, monospace; resize: vertical; }

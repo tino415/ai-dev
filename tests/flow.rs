@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ai_dev::core::{Core, Explanation};
+use ai_dev::core::{Core, Explanation, Starts};
 use ai_dev::model::*;
 use tempfile::TempDir;
 
@@ -1232,7 +1232,7 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     assert_eq!(listed[0].description, "Says hello");
     let id = h
         .core
-        .run_button("sh", "tools", "hello")
+        .run_button("sh", "tools", "hello", Starts::AtOnce)
         .await
         .unwrap()
         .unwrap();
@@ -1256,7 +1256,7 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
     std::fs::write(&script, "( echo {{name}} )\n").unwrap();
     let second = h
         .core
-        .run_button("sh", "tools", "hello")
+        .run_button("sh", "tools", "hello", Starts::AtOnce)
         .await
         .unwrap()
         .unwrap();
@@ -1283,7 +1283,12 @@ async fn buttons_read_the_latest_file_and_keep_only_their_own_last_run() {
         0o600
     );
     std::fs::write(folder.join("hello.sh"), "echo duplicate").unwrap();
-    assert!(h.core.run_button("sh", "tools", "hello").await.is_err());
+    assert!(
+        h.core
+            .run_button("sh", "tools", "hello", Starts::AtOnce)
+            .await
+            .is_err()
+    );
 }
 
 #[test]
@@ -1463,7 +1468,7 @@ async fn a_direct_button_and_a_grouped_one_of_the_same_name_keep_their_own_runs(
     let run = |group: &'static str| {
         let core = h.core.clone();
         async move {
-            core.run_button("sh", group, "hello")
+            core.run_button("sh", group, "hello", Starts::AtOnce)
                 .await
                 .unwrap()
                 .unwrap()
@@ -1650,7 +1655,7 @@ async fn button_start_validates_before_start_and_after_setup_and_rejects_duplica
     std::fs::create_dir(&folder).unwrap();
     assert!(
         h.core
-            .start_and_run_button("sh", "tools", "check")
+            .start_and_run_button("sh", "tools", "check", Starts::AtOnce)
             .await
             .is_err()
     );
@@ -1658,7 +1663,7 @@ async fn button_start_validates_before_start_and_after_setup_and_rejects_duplica
     std::fs::write(&script, "echo original").unwrap();
     let error = h
         .core
-        .start_and_run_button("sh", "tools", "check")
+        .start_and_run_button("sh", "tools", "check", Starts::AtOnce)
         .await
         .unwrap_err();
     assert!(error.contains("setup failed"), "{error}");
@@ -1667,7 +1672,10 @@ async fn button_start_validates_before_start_and_after_setup_and_rejects_duplica
 
     session.def.setup_commands = vec![format!("echo 'echo updated' > '{}'", script.display())];
     h.core.save_session(session).unwrap();
-    let start = || h.core.start_and_run_button("sh", "tools", "check");
+    let start = || {
+        h.core
+            .start_and_run_button("sh", "tools", "check", Starts::AtOnce)
+    };
     let (a, b) = tokio::join!(start(), start());
     assert_ne!(a.is_ok(), b.is_ok());
     let id = a.or(b).unwrap().unwrap();
@@ -1687,7 +1695,7 @@ async fn queued_button_has_no_controls_and_offers_restart_if_the_session_stops()
     wait_for(&h.core, &first.id, BlockState::Running).await;
     let id = h
         .core
-        .run_button("sh", "tools", "check")
+        .run_button("sh", "tools", "check", Starts::AtOnce)
         .await
         .unwrap()
         .unwrap();
@@ -1695,7 +1703,6 @@ async fn queued_button_has_no_controls_and_offers_restart_if_the_session_stops()
     let card = ai_dev::buttons::render(&h.core).unwrap();
     assert!(!card.contains("type=\"password\""));
     assert!(!card.contains("Interrupt"));
-    assert!(h.core.send_hidden_input(&id, "wrong").await.is_err());
     assert!(h.core.interrupt_block(&id).await.is_err());
     h.core.stop_session("sh").await;
     wait_for_stopped_line(&h.core, &id).await;

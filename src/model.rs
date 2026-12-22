@@ -130,6 +130,10 @@ impl BlockState {
     pub fn is_dropped(self) -> bool {
         matches!(self, BlockState::Rejected | BlockState::Deleted)
     }
+
+    pub fn has_ended(self) -> bool {
+        matches!(self, BlockState::Finished | BlockState::Failed)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,7 +166,10 @@ pub struct LastRun {
     pub state: BlockState,
     pub output: Option<String>,
     pub read: ReadDecision,
-    pub hidden_input_sent: bool,
+    #[serde(default)]
+    pub typed_into: bool,
+    #[serde(default)]
+    pub columns: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -182,7 +189,10 @@ pub struct Block {
     pub read: ReadDecision,
     #[serde(skip)]
     pub session_stopped: bool,
-    pub hidden_input_sent: bool,
+    #[serde(default)]
+    pub typed_into: bool,
+    #[serde(default)]
+    pub columns: Option<u16>,
     #[serde(skip)]
     pub release_when_done: bool,
     pub rerun_ask: Option<RerunAsk>,
@@ -216,12 +226,20 @@ impl Block {
             output: None,
             read: ReadDecision::Undecided,
             session_stopped: false,
-            hidden_input_sent: false,
+            typed_into: false,
+            columns: None,
             release_when_done: false,
             rerun_ask: None,
             superseded: false,
             group: None,
         }
+    }
+
+    pub fn forget_its_run(&mut self) {
+        self.output = None;
+        self.read = ReadDecision::Undecided;
+        self.typed_into = false;
+        self.columns = None;
     }
 
     pub fn proposed_by_agent(&self) -> bool {

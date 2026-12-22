@@ -59,6 +59,8 @@ Connect to `/mcp` with the agent bearer token. Use `list_sessions()` to choose a
 `read_block(name, wait_seconds)` waits for the run and read decision for up to 240 seconds. Omit
 `wait_seconds` or pass zero to check immediately. Rejection or removal ends the wait. If time runs
 out, the response gives the current state. Only released output is returned. Pass `page` for more.
+A block that ran gives `columns`, the width of the terminal it ran in, so a line that long may have been cut to fit,
+and `owner_typed_into_the_terminal` when you typed into it while it ran.
 `rerun_block(agent, name, why)` asks for a fresh run and read decision.
 
 ## Blocks
@@ -69,7 +71,8 @@ Use the session chips to narrow the list or choose **+ New block** to write your
 Blocks shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
 hyphens or underscores. Rejecting a block frees its name. Run again moves a block to the top.
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
-or Run and let read to release the result as soon as the command ends.
+or Run and let read to release the result as soon as the command ends. Run opens the session's terminal page
+(see Terminal), and a running block's own page offers Open terminal and Interrupt.
 
 ## Find
 
@@ -118,27 +121,26 @@ agents see only their names. Masking matches only the literal value, so a block 
 that use secrets. The raw terminal log in `runtime/` (mode 0600) keeps the commands a block typed, secret values
 included, until the session stops.
 
-## Hidden input
+## Typing into a running block
 
-A running block shows its output so far, to you only, with a masked field and `Send`. `Send` types the field's
-text and Enter into the block's session, for a `sudo` password, an ssh passphrase or a `psql` prompt. The value is
-never stored or logged and is masked in the output; the output shows `‹hidden input sent›` where it went, and
-`read_block` says hidden input was sent, never the value. Sent before the prompt appears, the value is echoed and
-kept in the raw terminal log in `runtime/`. `Interrupt` sends Ctrl-C. Only a passkey session can do either; the MCP
-endpoint has no such tool. `sudo`'s own credential cache is left alone, so later blocks in that session within
-its timeout run `sudo` without asking. A prompt not answered within the session's block seconds fails the block, and
+A block that asks for something, such as a `sudo` password, an ssh passphrase or a `psql` prompt, gets its
+answer from you in the session's terminal page, where Run takes you. What you type goes to the program as in
+`tmux attach`; ai-dev stores no copy of it, and a prompt that does not echo leaves it out of the output and the log.
+A block you typed into is marked: the agent reads it only after you choose Let agent read, even after Run and let
+read or under an auto read policy, and `read_block` says you typed into the terminal, never what. Typing from
+`tmux attach` is not seen. `sudo`'s own credential cache is left alone, so later blocks in that session within its
+timeout run `sudo` without asking. A prompt not answered within the session's block seconds fails the block, and
 `Run again` retries it.
 
 What a full-screen program draws, such as a gpg passphrase dialog or a pager, is not kept in a block's output:
-one line, `‹full-screen program, screen not kept›`, stands where it was. While the program is up, the output so
-far shows its screen's text under `‹full-screen program, its screen now›`, to you only.
+one line, `‹full-screen program, screen not kept›`, stands where it was.
 
-Block text and hidden input reach tmux through stdin (`load-buffer`, `paste-buffer -d`), never as arguments, so
-`ps` shows neither. A bash session gets a block as one command, so the shell has read every line before the first
-one runs and a prompt gets the hidden input alone. The output starts after the echo of that command. Lines after
-one that opens another program's prompt, such as `ssh host`, run when that program ends, and the block runs
-until then. Setup commands and iex,
-psql and mysql sessions are typed line by line; there the end marker is typed again after hidden input.
+Block text reaches tmux through stdin (`load-buffer`, `paste-buffer -d`), never as arguments, so `ps` does not
+show it. A bash session gets a block as one command, so the shell has read every line before the first one runs
+and a prompt gets only what you type. The output starts after the echo of that command. Lines after one that
+opens another program's prompt, such as `ssh host`, run when that program ends, and the block runs until then.
+Setup commands and iex, psql and mysql sessions are typed line by line; there the end marker is typed again after
+each Enter you type, so a block whose prompt took the marker still ends.
 
 `Interrupt` also stops the rest of a bash block. Nothing after the interrupted program runs, whether Ctrl-C killed
 it or it caught Ctrl-C and left on its own, as ping does. A program that stays up after Ctrl-C, such as psql or
@@ -146,12 +148,18 @@ less, keeps the block running, and the rest is dropped once it ends. This works 
 this machine. In a shell opened over ssh or as another user, the rest still runs when the program catches Ctrl-C.
 After an interrupt the end marker is typed again in every session.
 
-
 ## Terminal
 
 A running session's `Terminal ↗` link, in Blocks and on the Sessions page, opens `/sessions/<name>/terminal`
-in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`, and what you type while a block
-runs lands in that block's output, as the banner says. While a page terminal is open the session fits the page;
+in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`. While a block or a button runs,
+the line under the name says so, such as `Block sign-release is running here: what you type goes into its output.`,
+and its Interrupt sends Ctrl-C.
+
+Run on a block or a button in a running session opens this page in the same tab. The block starts once the page has
+sized the session to your screen, or after 5 seconds without one, so a dialog it opens draws to fit; a block a
+session runs on its own starts at once. When it ends, a popup over the terminal shows its output. An agent's block
+offers Let agent read and Keep hidden; your own block offers Back to the block, a button Back to <name>. Each
+takes you back to the page you tapped Run on, and Stay in the terminal closes the popup. While a page terminal is open the session fits the page;
 after the last one closes it goes back to 220×50, also when ai-dev starts again. A program that redraws on resize
 (`top`, `less`, a readline prompt) puts that redraw into a running block's output when a page terminal opens or
 closes, and on Android when the keyboard opens or closes: the terminal page asks the browser to shrink it above the
@@ -196,15 +204,15 @@ files are left out. Buttons shows a heading per session, its buttons without a g
 per group, all in name order. Groups are one level deep: a folder inside a group is listed with its reason and
 no Run.
 Buttons lists each button's name and Run. The name opens the button's page with its description, script and last output, in a box of ten lines that scrolls.
-Run starts the script immediately in a running session. If the session is stopped, choose
+Run starts the script in a running session and opens its terminal page, where you answer its prompts. If the session is stopped, choose
 **Start and run** to start it and wait for setup, or **Cancel** to keep the previous output.
 Run reads the file again after setup and fills in the session's profile variables.
 The file needs no executable bit. Edit the file to change
 the script. The name before the first dot must be a unique block name in its folder; a file that breaks
 this, or cannot be read, is listed with its reason and no Run. The same name in two folders is two buttons,
 each with its own last run.
-While the script runs, use **Send** on the button's page for each password prompt or **Interrupt** to stop the script.
-Output shows `‹hidden input sent›` at each send and masks echoed values with `***`.
+When it ends, a popup there shows its output and Back to <name>. While it runs, the button's page offers Open
+terminal and Interrupt, and its last-run box fills when the run ends.
 
 Only you can see and run buttons. Their last runs and output live in `buttons.json` (0600)
 and take no space in the list of 100 blocks.
