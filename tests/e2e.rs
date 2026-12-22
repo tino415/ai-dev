@@ -1139,7 +1139,7 @@ async fn on_a_phone_the_key_row_sits_above_a_keyboard_that_only_shrinks_the_visi
 }
 
 #[tokio::test]
-async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_stream_in() {
+async fn an_agents_block_run_from_its_page_lands_on_the_terminal_whose_popup_lets_the_agent_read() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1147,51 +1147,32 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
     let name = "test";
-
     let id = agent
         .propose(name, "echo hello-from-$((40 + 2))", "to see the greeting")
         .await;
     open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
-    ui.wait_until(
-        "the block shows its why",
-        &format!(
-            "document.querySelector('{block} .why')?.innerText.includes('to see the greeting')"
-        ),
-    )
-    .await;
-    let streaming = {
-        let agent = agent.clone();
 
-        tokio::spawn(async move {
-            for n in 0..8 {
-                agent
-                    .propose(
-                        &format!("filler-{n}"),
-                        &format!("echo filler-{n}"),
-                        "to keep the page busy",
-                    )
-                    .await;
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-    };
-    ui.click(&format!("{block} button.primary")).await;
-    ui.wait_until(
-        "the output shows without a reload",
-        &format!("document.querySelector('{block} pre.out')?.innerText.includes('hello-from-42')"),
-    )
-    .await;
-    ui.click(&format!("{block} button.ok")).await;
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    assert!(popup.contains("hello-from-42"), "{popup}");
+    let label: String = ui
+        .eval("document.querySelector('#ended .label')?.textContent ?? ''")
+        .await;
+    assert!(
+        label.starts_with("output (only you see it so far) · 1 line · ")
+            && label.ends_with(" columns"),
+        "{label}"
+    );
+    assert!(popup.contains("Let agent read"), "{popup}");
+    assert!(popup.contains("Keep hidden"), "{popup}");
+    assert!(popup.contains("Stay in the terminal"), "{popup}");
+    ui.tap_in_the_popup("Let agent read").await;
+    ui.wait_to_be_back_on(&format!("/b/{id}")).await;
     ui.wait_until(
         "the block says the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText.includes('agent read')"),
-    )
-    .await;
-    streaming.await.unwrap();
-    ui.wait_until(
-        "every filler block arrived",
-        "document.querySelectorAll('#blocks .r').length === 9",
     )
     .await;
 
@@ -1204,7 +1185,7 @@ async fn an_agent_block_runs_and_is_released_from_the_page_while_other_blocks_st
         "{read}"
     );
     assert_eq!(read["why"], "to see the greeting");
-    assert_never_reloaded(&ui).await;
+    assert!(read["columns"].as_u64().is_some(), "{read}");
 }
 
 #[tokio::test]
@@ -1246,16 +1227,14 @@ async fn text_typed_into_the_page_survives_updates_from_the_server() {
         ui.value(&format!("{block} input[name=note]")).await,
         "kept note"
     );
-    ui.click(&format!("{block} button.primary")).await;
-    ui.wait_until(
-        "the edited code ran",
-        &format!("document.querySelector('{block} pre.out')?.innerText.includes('first-edited')"),
-    )
-    .await;
+    assert_never_reloaded(&ui).await;
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    assert!(popup.contains("first-edited"), "{popup}");
     let read = agent.call("read_block", json!({ "name": name })).await;
     assert_eq!(read["edited_by_owner_from"], "echo first", "{read}");
     assert_eq!(read["note"], "kept note", "{read}");
-    assert_never_reloaded(&ui).await;
 }
 
 #[tokio::test]
@@ -1298,15 +1277,10 @@ async fn edit_on_a_proposed_block_swaps_its_coloured_script_for_a_text_field_and
     .await;
     ui.type_at_end(&format!("{block} textarea[name=code]"), " edited")
         .await;
-    ui.click(&format!("{block} button.primary")).await;
-    ui.wait_until(
-        "the edited script ran",
-        &format!(
-            "document.querySelector('{block} pre.out')?.innerText.trim() === 'proposed edited'"
-        ),
-    )
-    .await;
     assert_never_reloaded(&ui).await;
+    ui.run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    assert_eq!(ui.text("#ended pre.out").await.trim(), "proposed edited");
 }
 
 #[tokio::test]
@@ -1348,30 +1322,26 @@ async fn run_on_a_stopped_session_offers_to_start_it_and_a_finished_block_runs_a
             .await
             .contains("proposed")
     );
-    ui.click(&format!("{block} button[hx-post$=\"/start-and-run\"]"))
+    assert_never_reloaded(&ui).await;
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} button[hx-post$=\"/start-and-run\"]"))
         .await;
-    ui.wait_until(
-        "the output shows",
-        &format!("document.querySelector('{block} pre.out')?.innerText.includes('again-42')"),
-    )
-    .await;
-    ui.click(&format!("{block} button.ok")).await;
+    assert!(popup.contains("again-42"), "{popup}");
+    ui.tap_in_the_popup("Let agent read").await;
+    ui.wait_to_be_back_on(&format!("/b/{id}")).await;
     ui.wait_until(
         "the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText.includes('agent read')"),
     )
     .await;
 
-    ui.click(&format!("{block} button[hx-post$=\"/rerun\"]"))
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} button[hx-post$=\"/rerun\"]"))
         .await;
-    ui.wait_until(
-        "the new output waits for read approval",
-        &format!("document.querySelector('{block} .state')?.innerText.includes('waiting for read approval') && document.querySelector('{block} pre.out')?.innerText.includes('again-42')"),
-    )
-    .await;
+    assert!(popup.contains("again-42"), "{popup}");
+    assert!(popup.contains("Let agent read"), "{popup}");
     let read = agent.call("read_block", json!({ "name": name })).await;
     assert!(!read.to_string().contains("again-42"), "{read}");
-    assert_never_reloaded(&ui).await;
 }
 
 const RUN_AND_LET_READ: &str = "button[hx-post$=\"/run-and-release\"]";
@@ -1391,7 +1361,13 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
     open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
-    ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} {RUN_AND_LET_READ}"))
+        .await;
+    assert!(popup.contains("one-click-42"), "{popup}");
+    assert!(!popup.contains("Let agent read"), "{popup}");
+    ui.tap_in_the_popup("Back to the block").await;
+    ui.wait_to_be_back_on(&format!("/b/{id}")).await;
     ui.wait_until(
         "the badge says the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText === 'ran · agent read'"),
@@ -1406,7 +1382,6 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
             .contains("one-click-42"),
         "{read}"
     );
-    assert_never_reloaded(&ui).await;
 }
 
 #[tokio::test]
@@ -1467,53 +1442,147 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
 }
 
 #[tokio::test]
-async fn a_running_block_takes_hidden_input_from_the_page_and_can_be_interrupted() {
+async fn typing_into_a_block_of_an_auto_read_session_keeps_its_output_until_you_allow_it() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     create_bash_session(&ui, &server, "sh").await;
+    ui.post_from_the_page(
+        "/sessions/sh/settings",
+        "run_policy=ask&read_policy=auto&idle_minutes=30",
+    )
+    .await;
     let name = "test";
-    let asks = r#"perl -MPOSIX -e '$t = POSIX::Termios->new; $t->getattr(0); $t->setlflag($t->getlflag & ~ECHO); $t->setattr(0, TCSAFLUSH); print "password: "; $p = <STDIN>; chomp $p; print "\ngot ", length($p), " characters\n"'"#;
-    let first = agent.propose(name, asks, "needs a password").await;
-    let second = agent
-        .propose("second", asks, "needs a password again")
+    let id = agent
+        .propose(
+            name,
+            "printf 'name: '; read -r who; echo \"hello $who\"",
+            "to greet",
+        )
         .await;
-    open_detail(&ui, &server, &first).await;
-    let second_id = second.clone();
-    let (first, second) = (format!("#b-{first}"), format!("#b-{second}"));
+    open_detail(&ui, &server, &id).await;
 
-    ui.click(&format!("{first} button.primary")).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the running line names the block",
+        "document.getElementById('running-line')?.innerText === 'Block test is running here: what you type goes into its output.'",
+    )
+    .await;
     ui.wait_until(
         "the prompt shows",
-        &format!("document.querySelector('{first} pre.out')?.innerText.includes('password:')"),
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.includes('name:'))",
     )
     .await;
-    ui.type_at_end(
-        &format!("{first} input[type=password]"),
-        "correct horse battery",
-    )
-    .await;
-    ui.click(&format!("{first} form button[type=submit]")).await;
-    ui.wait_until(
-        "the block finished with the value hidden",
-        &format!("document.querySelector('{first} pre.out')?.innerText.includes('got 21 characters') && document.querySelector('{first} pre.out').innerText.includes('hidden input sent')"),
-    )
-    .await;
-    assert!(!ui.text(&first).await.contains("correct horse"));
+    type_into_the_terminal(&ui.page, "ada").await;
+    let popup = ui.wait_for_the_popup().await;
 
-    open_detail(&ui, &server, &second_id).await;
-    ui.click(&format!("{second} button.primary")).await;
+    assert!(popup.contains("hello ada"), "{popup}");
+    assert!(
+        popup.contains("You typed into this block, so the agent reads it only after you allow it."),
+        "{popup}"
+    );
+    assert!(popup.contains("Let agent read"), "{popup}");
+    let read = agent.call("read_block", json!({ "name": name })).await;
+    assert_eq!(
+        read["output"], "finished, waiting for the owner to release the output",
+        "{read}"
+    );
+    assert!(read["owner_typed_into_the_terminal"].is_string(), "{read}");
+}
+
+#[tokio::test]
+async fn interrupt_in_the_running_line_ends_the_block_and_stay_closes_the_popup() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    let id = agent
+        .propose("waits", "echo waiting; sleep 60", "to wait")
+        .await;
+    open_detail(&ui, &server, &id).await;
+
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
     ui.wait_until(
-        "the second prompt shows",
-        &format!("document.querySelector('{second} pre.out')?.innerText.includes('password:')"),
+        "the running line shows",
+        "document.getElementById('banner')?.hidden === false",
     )
     .await;
-    ui.click(&format!("{second} button[hx-post$=\"/interrupt\"]"))
+    ui.click("#interrupt").await;
+    let popup = ui.wait_for_the_popup().await;
+    assert!(popup.contains("waiting"), "{popup}");
+    ui.wait_until(
+        "the running line is gone",
+        "document.getElementById('banner')?.hidden === true",
+    )
+    .await;
+    ui.click("#ended [data-stay]").await;
+
+    ui.wait_until(
+        "the popup closed over the terminal",
+        &format!("document.getElementById('ended').hidden && location.pathname === '/sessions/sh/terminal' && {TERMINAL_CONNECTED}"),
+    )
+    .await;
+}
+
+const FAKE_PSQL: &str = r#"$| = 1;
+print "db=> ";
+while (my $line = <STDIN>) {
+    if ($line =~ /^\\prompt '([^']*)'/) { print $1; <STDIN>; }
+    elsif ($line =~ /SELECT '([^']*)' \|\| '([^']*)'/) { print "$1$2\n"; }
+    elsif ($line =~ /^\\echo (.*)/) { print "$1\n"; }
+    print "db=> ";
+}
+"#;
+
+#[tokio::test]
+async fn enter_at_a_psql_prompt_in_the_terminal_ends_the_block_before_its_block_seconds() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    let script = server.dir.path().join("fake-psql.pl");
+    std::fs::write(&script, FAKE_PSQL).unwrap();
+    create_session_with_commands(
+        &ui,
+        &server,
+        "sh",
+        &Commands {
+            preset: "psql",
+            start: &format!("perl '{}'", script.display()),
+            setup: "",
+        },
+    )
+    .await;
+    ui.post_from_the_page(
+        "/sessions/sh/settings",
+        "run_policy=ask&read_policy=ask&idle_minutes=30&block_seconds=60",
+    )
+    .await;
+    ui.post_from_the_page("/sessions/sh/start", "").await;
+    let id = agent
+        .propose("ask", "\\prompt 'name: ' who", "to ask a name")
         .await;
-    ui.wait_until("the interrupted block ended", &format!("document.querySelector('{second} .state')?.innerText.includes('waiting for read approval')")).await;
-    assert_never_reloaded(&ui).await;
+    open_detail(&ui, &server, &id).await;
+
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the psql prompt shows",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.includes('name:'))",
+    )
+    .await;
+    let entered = Instant::now();
+    type_into_the_terminal(&ui.page, "ada").await;
+    ui.wait_for_the_popup().await;
+
+    assert!(entered.elapsed() < Duration::from_secs(20));
 }
 
 #[tokio::test]
@@ -1531,7 +1600,9 @@ async fn a_long_unbroken_output_line_does_not_widen_the_page() {
     open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
 
-    ui.click(&format!("{block} button.primary")).await;
+    ui.run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    open_detail(&ui, &server, &id).await;
     ui.wait_until(
         "the long line shows",
         &format!("document.querySelector('{block} pre.out')?.innerText.includes('0'.repeat(300))"),
@@ -1578,7 +1649,7 @@ async fn reload_live_blocks(ui: &Ui) {
 }
 
 #[tokio::test]
-async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload() {
+async fn a_folded_output_stays_folded_after_a_reload() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1587,37 +1658,25 @@ async fn a_folded_output_stays_folded_while_the_block_prints_and_after_a_reload(
     create_bash_session(&ui, &server, "sh").await;
     let name = "test";
     let id = agent
-        .propose(
-            name,
-            "echo tick-1; sleep 2; echo tick-2; sleep 2; echo tick-3",
-            "prints slowly",
-        )
+        .propose(name, "echo tick-1; echo tick-2; echo tick-3", "prints")
         .await;
     open_detail(&ui, &server, &id).await;
     let block = format!("#b-{id}");
     let output = format!("{block} details[data-fold=output]");
 
-    ui.click(&format!("{block} button.primary")).await;
+    ui.run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    open_detail(&ui, &server, &id).await;
     ui.wait_until(
-        "the output so far shows, open",
+        "the output shows, open",
         &format!(
-            "{} && document.querySelector('{block} pre.out').textContent.includes('tick-1')",
+            "{} && document.querySelector('{block} pre.out').textContent.includes('tick-3')",
             opened(&output)
         ),
     )
     .await;
     ui.click(&format!("{output} > summary")).await;
     ui.wait_until("the output folds", &closed(&output)).await;
-    ui.wait_until(
-        "the block printed more and ended",
-        &format!(
-            "document.querySelector('{block} pre.out')?.textContent.includes('tick-3') \
-             && document.querySelector('{block} .state')?.innerText.includes('waiting for read approval')"
-        ),
-    )
-    .await;
-    ui.wait_until("the output is still folded", &closed(&output))
-        .await;
 
     reload_live_blocks(&ui).await;
     ui.wait_until("the output is folded after a reload", &closed(&output))
@@ -1632,6 +1691,51 @@ async fn open_detail(ui: &Ui, server: &Server, id: &str) {
     )
     .await;
     let _: bool = ui.eval("window.neverReloaded = true").await;
+}
+
+const POPUP_SHOWS: &str = "document.getElementById('ended')?.hidden === false";
+
+impl Ui {
+    async fn wait_for_the_terminal_page(&self) {
+        self.wait_until(
+            "the terminal page",
+            &format!("location.pathname.endsWith('/terminal') && {TERMINAL_CONNECTED}"),
+        )
+        .await;
+    }
+
+    async fn wait_for_the_popup(&self) -> String {
+        self.wait_until("the popup over the terminal", POPUP_SHOWS)
+            .await;
+        self.text("#ended").await
+    }
+
+    async fn tap_in_the_popup(&self, label: &str) {
+        let tapped: bool = self
+            .eval(&format!(
+                "(() => {{ const button = [...document.querySelectorAll('#ended button')].find(b => b.innerText.trim() === {label:?}); button?.click(); return !!button; }})()"
+            ))
+            .await;
+        assert!(
+            tapped,
+            "no {label:?} in the popup: {}",
+            self.text("#ended").await
+        );
+    }
+
+    async fn run_and_wait_for_the_popup(&self, run: &str) -> String {
+        self.click(run).await;
+        self.wait_for_the_terminal_page().await;
+        self.wait_for_the_popup().await
+    }
+
+    async fn wait_to_be_back_on(&self, path: &str) {
+        self.wait_until(
+            &format!("back on {path}"),
+            &format!("location.pathname === {path:?} && document.readyState === 'complete'"),
+        )
+        .await;
+    }
 }
 
 struct RerunAskOnTop {
@@ -1656,7 +1760,15 @@ async fn a_one_off_block_run_read_and_asked_to_run_again(
         .await;
     open_detail(ui, server, &asked).await;
     let block = format!("#b-{asked}");
-    ui.click(&format!("{block} {RUN_AND_LET_READ}")).await;
+    ui.run_and_wait_for_the_popup(&format!("{block} {RUN_AND_LET_READ}"))
+        .await;
+    ui.tap_in_the_popup("Back to the block").await;
+    ui.wait_to_be_back_on(&format!("/b/{asked}")).await;
+    ui.wait_until(
+        "the block page listens for changes",
+        "document.documentElement.dataset.live === 'open'",
+    )
+    .await;
     ui.wait_until(
         "the block says the agent read it",
         &format!("document.querySelector('{block} .state')?.innerText === 'ran · agent read'"),
@@ -1791,8 +1903,6 @@ async fn screenshots_of_button_page() {
 }
 
 const FORTY_LINES: &str = "# Prints forty lines\nfor i in $(seq 1 40); do echo \"line $i\"; done\n";
-const SLOW_FORTY_LINES: &str =
-    "# Prints forty lines\nfor i in $(seq 1 40); do echo \"line $i\"; sleep 0.2; done\n";
 const FORTY_LINES_FINISHED: &str = "document.querySelector('pre.last-run')?.textContent.includes('line 40') && document.querySelector('article form[action$=\"/run\"]')";
 
 fn install_forty_lines(server: &Server, script: &str) {
@@ -1809,7 +1919,12 @@ async fn open_forty_lines_and_run(ui: &Ui, server: &Server) {
         "location.pathname === '/buttons/sh/system/lines' && document.querySelector('article form[action$=\"/run\"]')",
     )
     .await;
-    ui.click("article form[action$='/run'] button").await;
+    let popup = ui
+        .run_and_wait_for_the_popup("article form[action$='/run'] button")
+        .await;
+    assert!(popup.contains("line 40"), "{popup}");
+    ui.tap_in_the_popup("Back to lines").await;
+    ui.wait_to_be_back_on("/buttons/sh/system/lines").await;
 }
 
 const BOX_IS_TEN_LINES_AT_MOST: &str = "(() => { const box = document.querySelector('pre.last-run'); const style = getComputedStyle(box); \
@@ -1837,42 +1952,6 @@ async fn a_button_page_shows_forty_lines_of_output_in_a_box_of_ten_that_opens_at
 }
 
 #[tokio::test]
-async fn a_button_box_scrolled_to_its_top_stays_there_while_the_run_prints() {
-    let _one = ONE_BROWSER_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (server, ui) = signed_in().await;
-    create_bash_session(&ui, &server, "sh").await;
-    install_forty_lines(&server, SLOW_FORTY_LINES);
-    open_forty_lines_and_run(&ui, &server).await;
-    ui.wait_until(
-        "twelve lines printed",
-        "document.querySelector('pre.last-run')?.textContent.includes('line 12')",
-    )
-    .await;
-    ui.wait_until("the box following the run", BOX_SITS_AT_ITS_LAST_LINE)
-        .await;
-
-    ui.eval::<bool>(
-        "document.querySelector('pre.last-run').scrollTop = 0; window.polls = 0; \
-         document.addEventListener('htmx:afterSwap', () => window.polls++); true",
-    )
-    .await;
-    ui.wait_until("two polls", "window.polls >= 2").await;
-
-    assert_eq!(
-        ui.eval::<f64>("document.querySelector('pre.last-run').scrollTop")
-            .await,
-        0.0
-    );
-    ui.wait_until("forty lines", FORTY_LINES_FINISHED).await;
-    assert_eq!(
-        ui.eval::<f64>("document.querySelector('pre.last-run').scrollTop")
-            .await,
-        0.0
-    );
-}
-#[tokio::test]
 #[ignore]
 async fn screenshots_of_blocks_and_detail() {
     let _one = ONE_BROWSER_AT_A_TIME
@@ -1897,7 +1976,8 @@ async fn screenshots_of_blocks_and_detail() {
         .await;
     open_detail(&ui, &server, &id).await;
     ui.screenshot(&server, "block-proposed").await;
-    ui.click(".block button.primary").await;
+    ui.run_and_wait_for_the_popup(".block button.primary").await;
+    open_detail(&ui, &server, &id).await;
     ui.wait_until(
         "read decision",
         "document.querySelector('.block button[hx-post$=\"/release\"]')",
@@ -2024,7 +2104,7 @@ async fn find_in_the_nav_picks_a_button_and_lands_on_its_place_on_buttons() {
 }
 
 #[tokio::test]
-async fn find_lands_on_a_button_without_a_group_and_its_run_polls_to_the_end() {
+async fn find_lands_on_a_button_without_a_group_whose_run_leads_back_to_buttons() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2052,13 +2132,10 @@ async fn find_lands_on_a_button_without_a_group_and_its_run_polls_to_the_end() {
         )
         .await
     );
-    ui.click("form[action='/buttons/sh/countdown/run'] button")
+    ui.run_and_wait_for_the_popup("form[action='/buttons/sh/countdown/run'] button")
         .await;
-    ui.wait_until(
-        "the countdown runs in its row",
-        "document.querySelector(\"[id='button-sh~countdown'] .busy\")",
-    )
-    .await;
+    ui.tap_in_the_popup("Back to countdown").await;
+    ui.wait_to_be_back_on("/buttons").await;
     ui.wait_until(
         "the countdown row offers Run again",
         "document.querySelector(\"[id='button-sh~countdown'] form[action='/buttons/sh/countdown/run']\")",
@@ -2102,7 +2179,7 @@ async fn open_stopped_button(ui: &Ui, server: &Server) {
     .await;
     let folder = server.dir.path().join("sessions/sh/tools");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("login"), "# Check access to the test account\nprintf 'Password: '; read -rs pass; echo; echo \"$pass\"; printf 'Code: '; read -rs code; echo; echo \"$code\"; echo complete").unwrap();
+    std::fs::write(folder.join("login"), "# Check access to the test account\nprintf 'Password: '; read -rs pass; echo; echo \"${#pass} characters\"; printf 'Code: '; read -rs code; echo; echo complete").unwrap();
     ui.page
         .execute(SetDeviceMetricsOverrideParams::new(768, 1024, 1.0, false))
         .await
@@ -2125,19 +2202,53 @@ async fn screenshots_of_tablet_button_page() {
     ui.screenshot_at(&server, "button-page-stopped", 768, 1024)
         .await;
     ui.click("button[hx-post$='/start-and-run']").await;
+    ui.wait_for_the_terminal_page().await;
+    ui.open(&server.url("/buttons/sh/tools/login")).await;
     ui.wait_until(
-        "password prompt",
-        "document.querySelector('pre.out')?.textContent.includes('Password:')",
+        "the running button offers its terminal",
+        "document.querySelector('article form[action=\"/sessions/sh/terminal\"] button.primary')",
     )
     .await;
-    ui.type_into("article input[type=password]", "example")
-        .await;
     ui.screenshot_at(&server, "button-page-running", 768, 1024)
         .await;
 }
 
 #[tokio::test]
-async fn tablet_button_keeps_focus_across_polls_and_accepts_two_answers_and_interrupt() {
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_button_ended() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let (server, ui) = signed_in().await;
+    open_stopped_button(&ui, &server).await;
+    std::fs::write(
+        server.dir.path().join("sessions/sh/setup"),
+        "tmux set status off\nPS1='$ '\nclear\n",
+    )
+    .unwrap();
+    ui.click("button[hx-post$='/start-and-run']").await;
+    answer_the_login_prompts_in_the_terminal(&ui).await;
+    ui.wait_for_the_popup().await;
+    ui.screenshot_at(&server, "terminal-button-ended", 768, 1024)
+        .await;
+}
+
+async fn answer_the_login_prompts_in_the_terminal(ui: &Ui) {
+    ui.wait_for_the_terminal_page().await;
+    for (prompt, answer) in [("Password:", "fake-password"), ("Code:", "fake-code")] {
+        ui.wait_until(
+            prompt,
+            &format!(
+                "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.includes({prompt:?}))"
+            ),
+        )
+        .await;
+        type_into_the_terminal(&ui.page, answer).await;
+    }
+}
+
+#[tokio::test]
+async fn tablet_button_runs_in_the_terminal_takes_two_answers_there_and_its_popup_leads_back() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|p| p.into_inner());
@@ -2148,46 +2259,41 @@ async fn tablet_button_keeps_focus_across_polls_and_accepts_two_answers_and_inte
         .await;
     ui.click("article button.primary").await;
     ui.click("button[hx-post$='/start-and-run']").await;
+    ui.wait_for_the_terminal_page().await;
     ui.wait_until(
-        "password prompt",
-        "document.querySelector('pre.out')?.textContent.includes('Password:')",
+        "the running line names the button",
+        "document.getElementById('running-line')?.innerText === 'Button login is running here: what you type goes into its output.'",
     )
     .await;
-    assert!(ui.text(".sline").await.starts_with("sh running"));
-    let field = "article input[type=password]";
-    ui.type_into(field, "fake").await;
-    ui.eval::<bool>(
-        "window.polls = 0; document.addEventListener('htmx:afterSwap', () => window.polls++); true",
-    )
-    .await;
-    ui.wait_until("two output updates", "window.polls >= 2")
-        .await;
+    answer_the_login_prompts_in_the_terminal(&ui).await;
+    let popup = ui.wait_for_the_popup().await;
+    assert!(popup.contains("13 characters"), "{popup}");
+    assert!(popup.contains("complete"), "{popup}");
+    assert!(!popup.contains("fake-"), "{popup}");
     assert!(
-        ui.eval::<bool>("document.activeElement.type === 'password'")
+        ui.eval::<bool>("document.activeElement?.innerText === 'Back to login'")
             .await
     );
-    assert_eq!(ui.value(field).await, "fake");
-    ui.type_at_end(field, "-password").await;
-    ui.click("article button[type=submit]").await;
+
+    ui.tap_in_the_popup("Back to login").await;
+    ui.wait_to_be_back_on("/buttons/sh/tools/login").await;
+    assert!(ui.text("pre.last-run").await.contains("complete"));
+    ui.click("article button.primary").await;
+    ui.wait_for_the_terminal_page().await;
     ui.wait_until(
-        "second prompt",
-        "document.querySelector('pre.out')?.textContent.includes('Code:')",
+        "the running line shows",
+        "document.getElementById('banner')?.hidden === false",
     )
     .await;
-    assert_eq!(ui.value(field).await, "");
-    assert!(!ui.text("article").await.contains("fake-password"));
-    ui.type_into(field, "fake-code").await;
-    ui.click("article button[type=submit]").await;
-    ui.wait_until("finished", "document.querySelector('pre.out')?.textContent.includes('complete') && !document.querySelector('article input[type=password]')").await;
-    let out = ui.text("pre.out").await;
-    assert_eq!(out.matches("‹hidden input sent›").count(), 2);
-    assert_eq!(out.matches("***").count(), 2);
-    assert!(!out.contains("fake-"));
-    ui.click("article button.primary").await;
-    ui.wait_until("new prompt", "document.querySelector('pre.out')?.textContent.includes('Password:') && document.querySelector('article input[type=password]')").await;
-    ui.click("article button.no").await;
-    ui.wait_until("interrupted", "!document.querySelector('article input[type=password]') && document.querySelector('article button.primary')").await;
-    assert_never_reloaded(&ui).await;
+    ui.click("#interrupt").await;
+    ui.wait_for_the_popup().await;
+    ui.tap_in_the_popup("Back to login").await;
+    ui.wait_to_be_back_on("/buttons/sh/tools/login").await;
+    ui.wait_until(
+        "the button offers Run again",
+        "document.querySelector('article form[action$=\"/run\"] button.primary')",
+    )
+    .await;
 }
 
 const CLIPBOARD_ASKS: &str = "!document.getElementById('clipboard-ask').hidden";
@@ -2692,4 +2798,57 @@ async fn screenshots_of_terminal_clipboard_copy() {
 
     ui.click("#clipboard-dismiss").await;
     copy.await.unwrap();
+}
+
+async fn run_sign_release_into_its_prompt(ui: &Ui, server: &Server) {
+    create_bash_session(ui, server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(1280, 900, 1.0, false))
+        .await
+        .unwrap();
+    ui.open(&server.url("/sessions/sh/terminal")).await;
+    ui.wait_until("the terminal connected", TERMINAL_CONNECTED)
+        .await;
+    type_into_the_terminal(&ui.page, "tmux set status off; PS1='$ '; clear").await;
+    let id = Agent::of(server)
+        .propose(
+            "sign-release",
+            "printf 'Enter passphrase for key: '; read -rs passphrase; echo; echo 'signed the release commit'",
+            "The tag needs a signed commit.",
+        )
+        .await;
+    open_detail(ui, server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the passphrase prompt",
+        "[...document.querySelectorAll('.xterm-rows > div')].some(row => row.textContent.includes('Enter passphrase'))",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_block_running() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    run_sign_release_into_its_prompt(&ui, &server).await;
+
+    ui.screenshot(&server, "terminal-block-running").await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_block_ended() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    run_sign_release_into_its_prompt(&ui, &server).await;
+    type_into_the_terminal(&ui.page, "example passphrase").await;
+    ui.wait_for_the_popup().await;
+
+    ui.screenshot(&server, "terminal-block-ended").await;
 }

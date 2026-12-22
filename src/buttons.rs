@@ -341,12 +341,20 @@ fn output(run: Option<&Block>, path: &str) -> String {
     let mut controls = String::new();
     if matches!(block.state, BlockState::Running | BlockState::Queued) {
         if block.state == BlockState::Running {
-            controls = crate::block_view::hidden_input_actions(&format!("{path}/{}", block.id));
+            controls = running_actions(block, path);
         }
         polling = poll(block, path);
     }
     format!(
         r#"<p class="policy">Last run · {:?}</p><pre class="out last-run"{polling}>{output}</pre>{controls}"#,
         block.state
+    )
+}
+
+fn running_actions(block: &Block, path: &str) -> String {
+    format!(
+        r#"<div class="actions decide">{open}<button class="no" type="button" hx-post="{path}/{id}/interrupt" data-working="Interrupting…">Interrupt</button></div>"#,
+        open = crate::block_view::open_terminal_form(&block.session, &block.id, path),
+        id = block.id,
     )
 }

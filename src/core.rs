@@ -19,15 +19,15 @@ const START_SETTLE: Duration = Duration::from_millis(500);
 const OUTPUT_POLL: Duration = Duration::from_millis(100);
 const LIVENESS_CHECK: Duration = Duration::from_secs(1);
 const CHANGES_BUFFERED: usize = 256;
-const HIDDEN_INPUT_SENT: &str = "‹hidden input sent›";
-const HIDDEN_INPUT_PLACEHOLDER: char = '\u{E000}';
 const SCREEN_NOT_KEPT: &str = "‹full-screen program, screen not kept›";
-const SCREEN_NOW: &str = "‹full-screen program, its screen now›";
 const CTRL_C_ECHO: &str = "^C";
 const CTRL_C_ECHO_PLACEHOLDER: char = '\u{E001}';
 const ALTERNATE_SCREEN_ON: &str = "\x1b[?1049h";
 const ALTERNATE_SCREEN_OFF: &str = "\x1b[?1049l";
 const PROMPT_SETTLE: Duration = Duration::from_millis(500);
+const TERMINAL_PAGE_WAIT: Duration = Duration::from_secs(5);
+const SIZE_SETTLE: Duration = Duration::from_millis(300);
+const KEYS_FOLLOW_A_KEYPRESS_WITHIN: Duration = Duration::from_secs(1);
 const STOPPED_WHILE_IT_RAN: &str = "ai-dev stopped while it ran";
 const ONE_OFF_FILE: &str = "one-off.json";
 const BUTTON_FILE: &str = "buttons.json";
@@ -92,6 +92,7 @@ struct OpenPage {
     session: String,
     opened: Instant,
     last_typed: Option<Instant>,
+    sized: bool,
     requests: mpsc::UnboundedSender<ClipboardRequest>,
 }
 
@@ -151,6 +152,7 @@ struct State {
     blocks: Vec<Block>,
     last_activity: HashMap<String, Instant>,
     running: HashMap<String, RunningBlock>,
+    started_by_a_terminal_page: HashSet<String>,
 }
 
 struct RunningBlock {
@@ -158,7 +160,6 @@ struct RunningBlock {
     log_offset: usize,
     end_marker_command: String,
     typing: Typing,
-    hidden_inputs: Vec<HiddenInput>,
     interrupted_at: Vec<usize>,
 }
 
@@ -166,12 +167,6 @@ struct RunningBlock {
 enum Typing {
     AsOneCommand,
     LineByLine,
-}
-
-#[derive(Clone)]
-struct HiddenInput {
-    sent_at: usize,
-    value: String,
 }
 
 pub struct Core {
@@ -184,6 +179,7 @@ pub struct Core {
     changes: broadcast::Sender<Change>,
     changes_sent: AtomicU64,
     terminal_pages: Mutex<TerminalPages>,
+    terminal_page_sized: tokio::sync::Notify,
     clipboard_ids: AtomicU64,
 }
 
@@ -267,12 +263,14 @@ impl Core {
                 blocks,
                 last_activity: HashMap::new(),
                 running: HashMap::new(),
+                started_by_a_terminal_page: HashSet::new(),
             }),
             session_locks: Mutex::new(HashMap::new()),
             one_off_file_lock: Mutex::new(()),
             changes: broadcast::channel(CHANGES_BUFFERED).0,
             changes_sent: AtomicU64::new(0),
             terminal_pages: Mutex::new(TerminalPages::default()),
+            terminal_page_sized: tokio::sync::Notify::new(),
             clipboard_ids: AtomicU64::new(0),
         };
         Ok(Arc::new(core))
@@ -528,12 +526,19 @@ impl Core {
         }
     }
 
-    pub fn running_block_in(&self, session: &str) -> Option<String> {
+    pub fn running_block_in(&self, session: &str) -> Option<Block> {
         self.state()
             .blocks
             .iter()
             .find(|block| block.session == session && block.state == BlockState::Running)
-            .map(|block| block.id.clone())
+            .cloned()
+    }
+
+    pub async fn interrupt_the_block_running_in(&self, session: &str) -> Result<()> {
+        let running = self
+            .running_block_in(session)
+            .ok_or("no block is running in this session")?;
+        self.interrupt_block(&running.id).await
     }
 
     pub async fn reap_idle_sessions(&self) {
@@ -769,9 +774,7 @@ impl Core {
             return Err("block has not finished".into());
         }
         block.state = BlockState::Pending;
-        block.output = None;
-        block.hidden_input_sent = false;
-        block.read = ReadDecision::Undecided;
+        block.forget_its_run();
         let note = block.note.clone();
         let home = block.home.clone();
         if home == Home::OneOff {
@@ -811,13 +814,13 @@ impl Core {
                 state: block.state,
                 output: block.output.take(),
                 read: block.read,
-                hidden_input_sent: block.hidden_input_sent,
+                typed_into: block.typed_into,
+                columns: block.columns,
             },
             newer_one_offs,
         });
         block.state = BlockState::Pending;
-        block.read = ReadDecision::Undecided;
-        block.hidden_input_sent = false;
+        block.forget_its_run();
         let note = block.note.clone();
         move_to_the_top(&mut state, &id);
         if policy == Policy::Auto {
@@ -1064,6 +1067,7 @@ impl Core {
 
     async fn execute_block(&self, id: &str) {
         let Some(block) = self.block(id) else { return };
+        let started_by_a_terminal_page = self.state().started_by_a_terminal_page.remove(id);
         let session = match self.startable_session(&block.session) {
             Ok(session) => session,
             Err(error) => {
@@ -1081,8 +1085,12 @@ impl Core {
             let _ = self.set_session_stopped(id, true);
             return;
         }
+        if started_by_a_terminal_page {
+            self.wait_for_a_sized_terminal_page(&def.name).await;
+        }
         let set = vars::effective(&self.state().vars, session.settings.profile.as_deref());
-        if !self.start_running(id) {
+        let columns = self.tmux.columns(&def.name).await;
+        if !self.start_running(id, columns) {
             return;
         }
         let typing = match def.reads_a_block_as_one_command() {
@@ -1096,20 +1104,86 @@ impl Core {
         self.finish_block(&block, result, &set);
     }
 
-    pub async fn send_hidden_input(&self, id: &str, value: &str) -> Result<()> {
-        if value.contains(['\n', '\r']) {
-            return Err("hidden input is a single line".into());
+    pub fn start_when_a_terminal_page_is_sized(&self, id: &str) {
+        self.state()
+            .started_by_a_terminal_page
+            .insert(id.to_string());
+    }
+
+    pub fn start_at_once(&self, id: &str) {
+        self.state().started_by_a_terminal_page.remove(id);
+    }
+
+    async fn wait_for_a_sized_terminal_page(&self, session: &str) {
+        if self.a_terminal_page_has_sized(session) {
+            return;
         }
-        let session = self.remember_hidden_input(id, value)?;
-        if let Err(error) = self.tmux.send_hidden_line(&session, value).await {
-            self.forget_last_hidden_input(id);
-            return Err(error);
+        let deadline = tokio::time::Instant::now() + TERMINAL_PAGE_WAIT;
+        loop {
+            let sized = self.terminal_page_sized.notified();
+            if self.a_terminal_page_has_sized(session) {
+                return tokio::time::sleep(SIZE_SETTLE).await;
+            }
+            if tokio::time::timeout_at(deadline, sized).await.is_err() {
+                return;
+            }
         }
-        if self.running_typing(id) == Some(Typing::LineByLine) {
-            self.retype_end_marker(id, &session).await;
+    }
+
+    fn a_terminal_page_has_sized(&self, session: &str) -> bool {
+        self.pages()
+            .open
+            .values()
+            .any(|page| page.session == session && page.sized)
+    }
+
+    pub fn terminal_page_sized_its_session(&self, page: u64) {
+        if let Some(open) = self.pages().open.get_mut(&page) {
+            open.sized = true;
         }
-        self.notify_running_block(id);
-        Ok(())
+        self.terminal_page_sized.notify_waiters();
+    }
+
+    pub fn terminal_page_sent_keys(self: &Arc<Self>, page: u64, keys: &[u8]) {
+        let Some(session) = self.session_of_a_page_typed_in_just_now(page) else {
+            return;
+        };
+        let Some((id, typing)) = self.note_typing_into_the_block_running_in(&session) else {
+            return;
+        };
+        if typing == Typing::LineByLine && keys.contains(&b'\r') {
+            let core = Arc::clone(self);
+            tokio::spawn(async move { core.retype_end_marker(&id, &session).await });
+        }
+    }
+
+    fn session_of_a_page_typed_in_just_now(&self, page: u64) -> Option<String> {
+        self.pages()
+            .open
+            .get(&page)
+            .filter(|open| {
+                open.last_typed
+                    .is_some_and(|at| at.elapsed() <= KEYS_FOLLOW_A_KEYPRESS_WITHIN)
+            })
+            .map(|open| open.session.clone())
+    }
+
+    fn note_typing_into_the_block_running_in(&self, session: &str) -> Option<(String, Typing)> {
+        let mut state = self.state();
+        let (id, typing) = state
+            .running
+            .iter()
+            .find(|(_, running)| running.session == session)
+            .map(|(id, running)| (id.clone(), running.typing))?;
+        let block = block_mut(&mut state, &id).ok()?;
+        if block.typed_into {
+            return Some((id, typing));
+        }
+        block.typed_into = true;
+        let home = block.home.clone();
+        drop(state);
+        self.notify_block(&home, &id);
+        Some((id, typing))
     }
 
     fn running_typing(&self, id: &str) -> Option<Typing> {
@@ -1137,36 +1211,6 @@ impl Core {
         Ok(running.session.clone())
     }
 
-    fn remember_hidden_input(&self, id: &str, value: &str) -> Result<String> {
-        let mut state = self.state();
-        let running = state.running.get_mut(id).ok_or("block is not running")?;
-        let sent_at = self
-            .tmux
-            .log_len(&running.session)
-            .saturating_sub(running.log_offset);
-        running.hidden_inputs.push(HiddenInput {
-            sent_at,
-            value: value.to_string(),
-        });
-        let session = running.session.clone();
-        let block = block_mut(&mut state, id)?;
-        block.hidden_input_sent = true;
-        block.release_when_done = false;
-        Ok(session)
-    }
-
-    fn forget_last_hidden_input(&self, id: &str) {
-        let mut state = self.state();
-        let Some(running) = state.running.get_mut(id) else {
-            return;
-        };
-        running.hidden_inputs.pop();
-        let none_left = running.hidden_inputs.is_empty();
-        if let (true, Ok(block)) = (none_left, block_mut(&mut state, id)) {
-            block.hidden_input_sent = false;
-        }
-    }
-
     async fn retype_end_marker(&self, id: &str, session: &str) {
         tokio::time::sleep(PROMPT_SETTLE).await;
         let command = self
@@ -1179,40 +1223,13 @@ impl Core {
         }
     }
 
-    fn notify_running_block(&self, id: &str) {
-        if let Some(block) = self.block(id) {
-            self.notify_block(&block.home, id);
-        }
-    }
-
-    fn publish_output_so_far(&self, id: &str, output: String) {
-        let mut state = self.state();
-        let Ok(block) = block_mut(&mut state, id) else {
-            return;
-        };
-        if block.state != BlockState::Running || block.output.as_deref() == Some(&output) {
-            return;
-        }
-        block.output = Some(output);
-        let home = block.home.clone();
-        drop(state);
-        self.notify(Change::Block {
-            home,
-            id: id.to_string(),
-        });
-    }
-
-    fn with_hidden_inputs_masked(
+    fn with_interrupts_marked(
         &self,
         id: Option<&str>,
         raw: &str,
         clean: impl FnOnce(&str) -> String,
     ) -> String {
-        let hidden = self.hidden_inputs(id);
-        let interrupted_at = self.interrupted_at(id);
-        let marked = with_input_marks(raw, &hidden, &interrupted_at);
-        with_hidden_values_masked(&clean(&marked), &hidden)
-            .replace(HIDDEN_INPUT_PLACEHOLDER, HIDDEN_INPUT_SENT)
+        clean(&with_interrupt_marks(raw, &self.interrupted_at(id)))
     }
 
     fn interrupted_at(&self, id: Option<&str>) -> Vec<usize> {
@@ -1223,43 +1240,6 @@ impl Core {
                 .map(|running| running.interrupted_at.clone())
         })
         .unwrap_or_default()
-    }
-
-    fn hidden_inputs(&self, id: Option<&str>) -> Vec<HiddenInput> {
-        id.and_then(|id| {
-            self.state()
-                .running
-                .get(id)
-                .map(|running| running.hidden_inputs.clone())
-        })
-        .unwrap_or_default()
-    }
-
-    async fn with_the_screen_of_a_full_screen_program(
-        &self,
-        id: &str,
-        session: &str,
-        output_so_far: String,
-    ) -> String {
-        let Some(at) = output_so_far.rfind(SCREEN_NOT_KEPT) else {
-            return output_so_far;
-        };
-        let (before, notice_line) = output_so_far.split_at(at);
-        if notice_line.contains('\n') || !self.tmux.is_on_the_alternate_screen(session).await {
-            return output_so_far;
-        }
-        let Some(screen) = self.tmux.screen(session).await else {
-            return output_so_far;
-        };
-        let screen = with_hidden_values_masked(
-            &screen_text_without_drawing(&screen),
-            &self.hidden_inputs(Some(id)),
-        );
-        let notice_line = notice_line.replacen(SCREEN_NOT_KEPT, SCREEN_NOW, 1);
-        match screen.is_empty() {
-            true => format!("{before}{notice_line}"),
-            false => format!("{before}{notice_line}\n{screen}"),
-        }
     }
 
     fn finish_block(&self, ran: &Block, result: Result<String>, set: &VariableSet) {
@@ -1289,20 +1269,26 @@ impl Core {
         }
         let released_by_a_click = std::mem::take(&mut block.release_when_done);
         let released_by_policy = read_policy == Policy::Auto;
-        if (released_by_policy || released_by_a_click) && block.proposed_by_agent() {
+        let would_release =
+            (released_by_policy || released_by_a_click) && block.proposed_by_agent();
+        block.read_held_by_typing = would_release && block.typed_into;
+        if would_release && !block.typed_into {
             block.read = ReadDecision::Released;
         }
         drop(state);
         self.notify_block(&home, id);
     }
 
-    fn start_running(&self, id: &str) -> bool {
+    fn start_running(&self, id: &str, columns: Option<u16>) -> bool {
         let mut state = self.state();
         let Ok(block) = block_mut(&mut state, id) else {
             return false;
         };
         block.state = BlockState::Running;
         block.rerun_ask = None;
+        block.typed_into = false;
+        block.read_held_by_typing = false;
+        block.columns = columns;
         let home = block.home.clone();
         drop(state);
         self.notify_block(&home, id);
@@ -1333,7 +1319,6 @@ impl Core {
                     log_offset: offset,
                     end_marker_command: typed.clone(),
                     typing,
-                    hidden_inputs: Vec::new(),
                     interrupted_at: Vec::new(),
                 },
             );
@@ -1359,7 +1344,7 @@ impl Core {
             let text = self.tmux.log_since(&def.name, offset);
             if let Some(end) = text.find(&marker.full()) {
                 self.touch(&def.name);
-                let output = self.with_hidden_inputs_masked(block_id, &text[..end], |raw| {
+                let output = self.with_interrupts_marked(block_id, &text[..end], |raw| {
                     clean_output(raw, &marker, &typed, typing, Ended::AtTheMarker)
                 });
                 if let Some(id) = block_id {
@@ -1368,7 +1353,7 @@ impl Core {
                 return Ok(vars::mask(&output, set));
             }
             let output_so_far = || {
-                self.with_hidden_inputs_masked(block_id, &text, |raw| {
+                self.with_interrupts_marked(block_id, &text, |raw| {
                     clean_output(raw, &marker, &typed, typing, Ended::Early)
                 })
             };
@@ -1383,15 +1368,6 @@ impl Core {
                     "no end marker after {secs}s, the session may still be busy\n{}",
                     output_so_far()
                 ));
-            }
-            if let Some(id) = block_id {
-                let so_far = self
-                    .with_the_screen_of_a_full_screen_program(id, &def.name, output_so_far())
-                    .await;
-                let so_far = vars::mask(&so_far, set);
-                if !so_far.trim().is_empty() {
-                    self.publish_output_so_far(id, so_far);
-                }
             }
             tokio::time::sleep(OUTPUT_POLL).await;
         }
@@ -1446,6 +1422,12 @@ impl Core {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Starts {
+    WhenATerminalPageIsSized,
+    AtOnce,
+}
+
 pub enum VariableScope {
     Profile(String),
 }
@@ -1487,33 +1469,19 @@ fn clean_output(raw: &str, marker: &Marker, typed: &str, typing: Typing, ended: 
         .join("\n")
 }
 
-enum InputMark {
-    HiddenInput,
-    Interrupt,
-}
-
-fn with_input_marks(raw: &str, hidden: &[HiddenInput], interrupted_at: &[usize]) -> String {
-    let mut marks: Vec<(usize, InputMark)> = hidden
-        .iter()
-        .map(|input| (input.sent_at, InputMark::HiddenInput))
-        .chain(interrupted_at.iter().map(|at| (*at, InputMark::Interrupt)))
-        .collect();
-    marks.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+fn with_interrupt_marks(raw: &str, interrupted_at: &[usize]) -> String {
     let mut marked = raw.to_string();
-    for (at, mark) in marks {
+    let mut latest_first = interrupted_at.to_vec();
+    latest_first.sort_by_key(|at| std::cmp::Reverse(*at));
+    for at in latest_first {
         if !marked.is_char_boundary(at) {
             continue;
         }
-        match mark {
-            InputMark::HiddenInput => marked.insert(at, HIDDEN_INPUT_PLACEHOLDER),
-            InputMark::Interrupt => {
-                if let Some(echo) = marked[at..].find(CTRL_C_ECHO).map(|found| at + found) {
-                    marked.replace_range(
-                        echo..echo + CTRL_C_ECHO.len(),
-                        &CTRL_C_ECHO_PLACEHOLDER.to_string(),
-                    );
-                }
-            }
+        if let Some(echo) = marked[at..].find(CTRL_C_ECHO).map(|found| at + found) {
+            marked.replace_range(
+                echo..echo + CTRL_C_ECHO.len(),
+                &CTRL_C_ECHO_PLACEHOLDER.to_string(),
+            );
         }
     }
     marked
@@ -1533,50 +1501,20 @@ fn without_full_screen_drawings(raw: &str) -> String {
     while let Some(start) = rest.find(ALTERNATE_SCREEN_ON) {
         kept.push_str(&rest[..start]);
         let drawn = &rest[start + ALTERNATE_SCREEN_ON.len()..];
-        let (drawing, after) = match drawn.find(ALTERNATE_SCREEN_OFF) {
-            Some(end) => (&drawn[..end], &drawn[end + ALTERNATE_SCREEN_OFF.len()..]),
-            None => (drawn, ""),
+        let after = match drawn.find(ALTERNATE_SCREEN_OFF) {
+            Some(end) => &drawn[end + ALTERNATE_SCREEN_OFF.len()..],
+            None => "",
         };
         let last_line = kept.rsplit('\n').next().unwrap_or_default();
         if !strip_terminal_escapes(last_line).is_empty() {
             kept.push('\n');
         }
         kept.push_str(SCREEN_NOT_KEPT);
-        for _ in drawing.matches(HIDDEN_INPUT_PLACEHOLDER) {
-            kept.push(' ');
-            kept.push(HIDDEN_INPUT_PLACEHOLDER);
-        }
         kept.push('\n');
         rest = after;
     }
     kept.push_str(rest);
     kept
-}
-
-fn screen_text_without_drawing(screen: &str) -> String {
-    screen
-        .lines()
-        .map(|line| {
-            line.chars()
-                .filter(|c| !('\u{2500}'..='\u{257F}').contains(c))
-                .collect::<String>()
-        })
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn with_hidden_values_masked(text: &str, hidden: &[HiddenInput]) -> String {
-    let mut values: Vec<&str> = hidden
-        .iter()
-        .map(|input| input.value.as_str())
-        .filter(|value| !value.is_empty())
-        .collect();
-    values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-    values.into_iter().fold(text.to_string(), |masked, value| {
-        masked.replace(value, "***")
-    })
 }
 
 fn without_typed_ahead_echo<'a>(line: &'a str, typed: &str) -> Option<Cow<'a, str>> {
@@ -1620,7 +1558,8 @@ fn put_the_last_run_back(block: &mut Block, last_run: LastRun) {
     block.state = last_run.state;
     block.output = last_run.output;
     block.read = last_run.read;
-    block.hidden_input_sent = last_run.hidden_input_sent;
+    block.typed_into = last_run.typed_into;
+    block.columns = last_run.columns;
     block.session_stopped = false;
     block.release_when_done = false;
 }
@@ -1864,7 +1803,7 @@ mod tests {
         let raw = "intr = ^C\r\nup\r\n^Ccaught\r\nstarted\r\n^C\r\n";
         let interrupted_at = [raw.find("up").unwrap(), raw.find("started").unwrap()];
 
-        let marked = with_input_marks(raw, &[], &interrupted_at);
+        let marked = with_interrupt_marks(raw, &interrupted_at);
         let output = clean_output(&marked, &marker, &typed, Typing::LineByLine, Ended::Early);
 
         assert_eq!(output, "intr = ^C\nup\ncaught\nstarted");
@@ -2039,6 +1978,7 @@ impl Core {
                 session: session.to_string(),
                 opened: Instant::now(),
                 last_typed: None,
+                sized: false,
                 requests: sender,
             },
         );
@@ -2118,8 +2058,9 @@ impl Core {
         session: &str,
         group: &str,
         name: &str,
+        starts: Starts,
     ) -> Result<Option<String>> {
-        self.queue_button(session, group, name, true).await
+        self.queue_button(session, group, name, true, starts).await
     }
 
     pub async fn run_button(
@@ -2127,8 +2068,9 @@ impl Core {
         session: &str,
         group: &str,
         name: &str,
+        starts: Starts,
     ) -> Result<Option<String>> {
-        self.queue_button(session, group, name, false).await
+        self.queue_button(session, group, name, false, starts).await
     }
 
     async fn queue_button(
@@ -2137,6 +2079,7 @@ impl Core {
         group: &str,
         name: &str,
         start: bool,
+        starts: Starts,
     ) -> Result<Option<String>> {
         let previous = self.button_run(session, group, name);
         if previous
@@ -2167,6 +2110,9 @@ impl Core {
         }
         state.blocks.retain(|b| !b.is_button(session, group, name));
         state.blocks.push(block);
+        if starts == Starts::WhenATerminalPageIsSized {
+            state.started_by_a_terminal_page.insert(id.clone());
+        }
         self.queue_run(state, &id, None, None, false)?;
         Ok(Some(id))
     }

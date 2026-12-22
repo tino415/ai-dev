@@ -111,22 +111,19 @@ impl Tmux {
         Some(lines[lines.len().saturating_sub(LAST_LINES_OF_A_DEAD_PANE)..].join("\n"))
     }
 
-    pub async fn is_on_the_alternate_screen(&self, session: &str) -> bool {
+    pub async fn columns(&self, session: &str) -> Option<u16> {
         self.run(&[
             "display-message",
             "-p",
             "-t",
             &exact_pane(session),
-            "#{alternate_on}",
+            "#{pane_width}",
         ])
         .await
-        .is_ok_and(|flag| flag.trim() == "1")
-    }
-
-    pub async fn screen(&self, session: &str) -> Option<String> {
-        self.run(&["capture-pane", "-p", "-t", &exact_pane(session)])
-            .await
-            .ok()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
     }
 
     pub async fn session_names(&self) -> Vec<String> {
@@ -156,11 +153,6 @@ impl Tmux {
             .map(|line| format!("{line}\n"))
             .collect();
         self.paste_through_stdin(session, &each_line_and_its_enter)
-            .await
-    }
-
-    pub async fn send_hidden_line(&self, session: &str, line: &str) -> Result<(), String> {
-        self.paste_through_stdin(session, &format!("{line}\n"))
             .await
     }
 

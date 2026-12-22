@@ -254,18 +254,26 @@ async fn the_session_fits_the_page_while_open_and_goes_back_to_220_by_50_after()
 }
 
 #[tokio::test]
-async fn the_page_hears_which_block_runs_and_when_the_session_stops() {
+async fn the_page_hears_which_block_runs_when_it_ends_and_when_the_session_stops() {
     let server = server_with_a_running_shell().await;
     let mut socket = server.open_terminal(ORIGIN, true, 80, 24).await.unwrap();
     next_state(&mut socket, "no block running", |state| {
-        state == &json!({ "running_block": null })
+        state == &json!({ "running_block": null, "running_line": null })
     })
     .await;
 
-    let block = server.core.add_my_block("sh", "sleep 3", "", "").unwrap();
+    let block = server.core.add_my_block("sh", "sleep 1", "", "").unwrap();
     server.core.approve_run(&block.id, None, None).unwrap();
     next_state(&mut socket, "the block running", |state| {
-        state == &json!({ "running_block": block.id })
+        state
+            == &json!({
+                "running_block": block.id,
+                "running_line": format!("Block {} is running here: what you type goes into its output.", block.id),
+            })
+    })
+    .await;
+    next_state(&mut socket, "the block ended", |state| {
+        state == &json!({ "ended": block.id })
     })
     .await;
 
@@ -274,4 +282,69 @@ async fn the_page_hears_which_block_runs_and_when_the_session_stops() {
         state == &json!({ "session": "stopped" })
     })
     .await;
+}
+
+async fn wait_for_the_block_to_end(core: &Core, id: &str) -> Block {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let block = core.block(id).unwrap();
+        if block.state.has_ended() {
+            return block;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "block {id} never ended: {block:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_block_run_from_a_page_starts_once_the_terminal_page_sized_the_session() {
+    let server = server_with_a_running_shell().await;
+    let block = server
+        .core
+        .add_my_block("sh", "echo sized", "", "")
+        .unwrap();
+    server.core.start_when_a_terminal_page_is_sized(&block.id);
+    server.core.approve_run(&block.id, None, None).unwrap();
+
+    let mut socket = server.open_terminal(ORIGIN, true, 100, 30).await.unwrap();
+    socket
+        .send(Message::text(
+            json!({ "resize": { "cols": 44, "rows": 20 } }).to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let done = wait_for_the_block_to_end(&server.core, &block.id).await;
+    assert_eq!(done.columns, Some(44));
+}
+
+#[tokio::test]
+async fn keys_typed_on_the_page_go_into_the_running_block_and_mark_it() {
+    let server = server_with_a_running_shell().await;
+    let mut socket = server.open_terminal(ORIGIN, true, 80, 24).await.unwrap();
+    let block = server
+        .core
+        .add_my_block("sh", "read -r answer; echo \"got $answer\"", "", "")
+        .unwrap();
+    server.core.approve_run(&block.id, None, None).unwrap();
+    next_state(&mut socket, "the block running", |state| {
+        state["running_block"] == json!(block.id)
+    })
+    .await;
+
+    socket
+        .send(Message::text(json!({ "typed": true }).to_string()))
+        .await
+        .unwrap();
+    socket
+        .send(Message::binary(b"yes\r".to_vec()))
+        .await
+        .unwrap();
+
+    let done = wait_for_the_block_to_end(&server.core, &block.id).await;
+    assert!(done.typed_into);
+    assert!(done.output.unwrap().contains("got yes"));
 }

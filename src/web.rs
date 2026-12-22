@@ -27,7 +27,9 @@ use crate::auth::{Auth, PASSKEY_SCRIPT};
 use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
 use crate::buttons::{self, View};
-use crate::core::{Change, ClipboardAnswer, ClipboardRequest, Core, ListedSession, VariableScope};
+use crate::core::{
+    Change, ClipboardAnswer, ClipboardRequest, Core, ListedSession, Starts, VariableScope,
+};
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
 use crate::sessions::{Contents, Folder, setup_lines};
@@ -67,7 +69,6 @@ pub fn router(app: App) -> Router {
         .route("/b/{id}/run-and-release", post(run_and_release_block))
         .route("/b/{id}/hold-read", post(hold_read))
         .route("/b/{id}/rerun", post(rerun_block))
-        .route("/b/{id}/input", post(send_hidden_input))
         .route("/b/{id}/interrupt", post(interrupt_block))
         .route("/b/{id}/start-and-run", post(start_and_run_block))
         .route("/b/{id}/cancel-start", post(cancel_start))
@@ -82,6 +83,11 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{name}/settings", post(update_session))
         .route("/sessions/{name}/terminal", get(terminal_page))
         .route("/sessions/{name}/terminal/socket", get(terminal_socket))
+        .route("/sessions/{name}/terminal/ended", get(ended_popup))
+        .route(
+            "/sessions/{name}/terminal/interrupt",
+            post(interrupt_in_the_terminal),
+        )
         .route("/profiles", get(profiles_page).post(create_profile))
         .route("/profiles/{name}/var", post(set_profile_var))
         .route("/profiles/{name}/var/delete", post(delete_profile_var))
@@ -148,7 +154,6 @@ fn button_routes(button: &str) -> Router<App> {
         .route(&format!("{button}/start-and-run"), post(start_button))
         .route(&format!("{button}/cancel-start"), post(cancel_button))
         .route(&format!("{button}/status"), get(button_status))
-        .route(&format!("{button}/{{id}}/input"), post(button_input))
         .route(
             &format!("{button}/{{id}}/interrupt"),
             post(button_interrupt),
@@ -364,8 +369,18 @@ async fn add_block(
         .core
         .add_my_block(&form.session, &form.code, &form.name, &form.description)
         .map_err(bad)?;
-    app.core.approve_run(&block.id, None, None).map_err(bad)?;
-    Ok(navigate(&headers, &format!("/b/{}", block.id)))
+    let id = block.id;
+    if !app.core.is_running(&block.session).await {
+        app.core.approve_run(&id, None, None).map_err(bad)?;
+        return Ok(navigate(&headers, &format!("/b/{id}")));
+    }
+    app.core.start_when_a_terminal_page_is_sized(&id);
+    app.core.approve_run(&id, None, None).map_err(bad)?;
+    let back = format!("/b/{id}");
+    Ok(navigate(
+        &headers,
+        &terminal_link(&block.session, &id, &back),
+    ))
 }
 
 // blocks
@@ -414,10 +429,10 @@ async fn run_block(
     Form(form): Form<RunForm>,
 ) -> Answer {
     require_block(&app, &id)?;
-    app.core
-        .approve_run(&id, form.code, form.note)
-        .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id))
+    run_in_the_terminal(&app, &headers, &id, || {
+        app.core.approve_run(&id, form.code, form.note)
+    })
+    .await
 }
 
 async fn run_and_release_block(
@@ -427,10 +442,60 @@ async fn run_and_release_block(
     Form(form): Form<RunForm>,
 ) -> Answer {
     require_block(&app, &id)?;
-    app.core
-        .approve_run_and_release(&id, form.code, form.note)
-        .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id))
+    run_in_the_terminal(&app, &headers, &id, || {
+        app.core.approve_run_and_release(&id, form.code, form.note)
+    })
+    .await
+}
+
+async fn run_in_the_terminal(
+    app: &App,
+    headers: &HeaderMap,
+    id: &str,
+    run: impl FnOnce() -> Result<(), String>,
+) -> Answer {
+    let session = app
+        .core
+        .block(id)
+        .map(|block| block.session)
+        .ok_or((StatusCode::GONE, blocks::GONE.to_string()))?;
+    if !app.core.is_running(&session).await {
+        run().map_err(bad)?;
+        return Ok(answer_for_block(app, headers, id));
+    }
+    app.core.start_when_a_terminal_page_is_sized(id);
+    if let Err(error) = run() {
+        app.core.start_at_once(id);
+        return Err(bad(error));
+    }
+    let back = page_the_run_was_asked_on(headers).unwrap_or_else(|| format!("/b/{id}"));
+    Ok(navigate(headers, &terminal_link(&session, id, &back)))
+}
+
+fn page_the_run_was_asked_on(headers: &HeaderMap) -> Option<String> {
+    ["hx-current-url", "referer"]
+        .iter()
+        .filter_map(|name| headers.get(*name)?.to_str().ok())
+        .filter_map(path_of_url)
+        .find(|path| is_a_local_path(path))
+        .map(str::to_string)
+}
+
+fn path_of_url(url: &str) -> Option<&str> {
+    let (_, after_scheme) = url.split_once("://")?;
+    after_scheme.find('/').map(|at| &after_scheme[at..])
+}
+
+fn is_a_local_path(path: &str) -> bool {
+    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+}
+
+fn terminal_link(session: &str, block: &str, back: &str) -> String {
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("block", block)
+        .append_pair("back", back)
+        .finish();
+    format!("/sessions/{}/terminal?{query}", path_segment(session))
 }
 
 async fn hold_read(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
@@ -441,27 +506,7 @@ async fn hold_read(State(app): State<App>, Path(id): Path<String>, headers: Head
 
 async fn rerun_block(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Answer {
     require_block(&app, &id)?;
-    app.core.rerun_block(&id).map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id))
-}
-
-#[derive(Deserialize)]
-struct HiddenInputForm {
-    value: String,
-}
-
-async fn send_hidden_input(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Form(form): Form<HiddenInputForm>,
-) -> Answer {
-    require_block(&app, &id)?;
-    app.core
-        .send_hidden_input(&id, &form.value)
-        .await
-        .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id))
+    run_in_the_terminal(&app, &headers, &id, || app.core.rerun_block(&id)).await
 }
 
 async fn interrupt_block(
@@ -482,10 +527,20 @@ async fn start_and_run_block(
     require_block(&app, &id)?;
     let core = Arc::clone(&app.core);
     let block_id = id.clone();
-    even_if_the_browser_leaves(async move { core.start_and_run(&block_id).await })
-        .await
-        .map_err(bad)?;
-    Ok(answer_for_block(&app, &headers, &id))
+    app.core.start_when_a_terminal_page_is_sized(&id);
+    let started =
+        even_if_the_browser_leaves(async move { core.start_and_run(&block_id).await }).await;
+    if let Err(error) = started {
+        app.core.start_at_once(&id);
+        return Err(bad(error));
+    }
+    let session = app
+        .core
+        .block(&id)
+        .map(|block| block.session)
+        .unwrap_or_default();
+    let back = page_the_run_was_asked_on(&headers).unwrap_or_else(|| format!("/b/{id}"));
+    Ok(navigate(&headers, &terminal_link(&session, &id, &back)))
 }
 
 async fn cancel_start(
@@ -856,15 +911,67 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 const PAGE_SILENCE_LIMIT: Duration = Duration::from_secs(60);
 const LARGEST_SIDE: u16 = 1000;
 
+#[derive(Deserialize)]
+struct OpenedFor {
+    block: Option<String>,
+    back: Option<String>,
+}
+
+impl OpenedFor {
+    fn block_in(&self, core: &Core, session: &str) -> Option<(Block, String)> {
+        let block = core
+            .block(self.block.as_deref()?)
+            .filter(|block| block.session == session)?;
+        let back = self
+            .back
+            .clone()
+            .filter(|back| is_a_local_path(back))
+            .unwrap_or_else(|| block_page(&block));
+        Some((block, back))
+    }
+}
+
+fn block_page(block: &Block) -> String {
+    match (&block.home, &block.group, &block.name) {
+        (Home::Button, Some(group), Some(name)) => buttons::path(&block.session, group, name),
+        _ => format!("/b/{}", block.id),
+    }
+}
+
 async fn terminal_page(
     State(app): State<App>,
     Path(name): Path<String>,
+    Query(opened_for): Query<OpenedFor>,
 ) -> Result<Html<String>, Fail> {
     let running = app.core.is_running(&name).await;
     if !running && app.core.session(&name).is_none() {
         return Err((StatusCode::NOT_FOUND, "no such session".into()));
     }
-    Ok(Html(terminal_view::page(&name, running)))
+    let opened_for = opened_for
+        .block_in(&app.core, &name)
+        .map(|(block, back)| (block.id, back));
+    Ok(Html(terminal_view::page(&name, running, opened_for)))
+}
+
+async fn ended_popup(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Query(opened_for): Query<OpenedFor>,
+) -> Response {
+    match opened_for.block_in(&app.core, &name) {
+        Some((block, back)) if matches!(block.state, BlockState::Finished | BlockState::Failed) => {
+            Html(terminal_view::ended_popup(&block, &back)).into_response()
+        }
+        _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+async fn interrupt_in_the_terminal(State(app): State<App>, Path(name): Path<String>) -> Answer {
+    app.core
+        .interrupt_the_block_running_in(&name)
+        .await
+        .map_err(bad)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Deserialize)]
@@ -991,16 +1098,13 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
     let (mut screen, mut keyboard) = pty.into_split();
     let mut changes = core.subscribe();
     let mut running_block = core.running_block_in(&session);
+    let running_id = |block: &Option<Block>| block.as_ref().map(|block| block.id.clone());
     let mut bytes = vec![0u8; SCREEN_READ];
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = tokio::time::Instant::now();
     let mut page = core.open_terminal_page(&session);
     let mut clipboard = ClipboardAsks::default();
-    send_within_deadline(
-        &mut to_page,
-        state_frame(json!({ "running_block": running_block })),
-    )
-    .await;
+    send_within_deadline(&mut to_page, running_frame(running_block.as_ref())).await;
     loop {
         tokio::select! {
             read = screen.read(&mut bytes) => {
@@ -1029,11 +1133,14 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                         if keyboard.write_all(&typed).await.is_err() {
                             break;
                         }
+                        core.terminal_page_sent_keys(page.id, &typed);
                     }
                     Message::Text(text) => {
                         let Ok(frame) = serde_json::from_str::<PageFrame>(&text) else { continue };
                         if let Some(size) = frame.resize {
-                            let _ = keyboard.resize(pty_size(size.into()));
+                            if keyboard.resize(pty_size(size.into())).is_ok() {
+                                core.terminal_page_sized_its_session(page.id);
+                            }
                         }
                         if frame.typed {
                             core.terminal_page_typed(page.id);
@@ -1057,14 +1164,20 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                 if matches!(change, Err(RecvError::Closed)) {
                     break;
                 }
+                if let Ok(Change::Block { id, .. }) = &change
+                    && core.block(id).is_some_and(|block| block.session == session && block.state.has_ended())
+                    && !send_within_deadline(&mut to_page, state_frame(json!({ "ended": id }))).await
+                {
+                    break;
+                }
                 if affects_sessions && !core.is_running(&session).await {
                     send_within_deadline(&mut to_page, state_frame(json!({ "session": "stopped" }))).await;
                     break;
                 }
                 let now_running = core.running_block_in(&session);
-                if affects_blocks && now_running != running_block {
+                if affects_blocks && running_id(&now_running) != running_id(&running_block) {
                     running_block = now_running;
-                    if !send_within_deadline(&mut to_page, state_frame(json!({ "running_block": running_block }))).await {
+                    if !send_within_deadline(&mut to_page, running_frame(running_block.as_ref())).await {
                         break;
                     }
                 }
@@ -1074,6 +1187,13 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
     core.close_terminal_page(page.id);
     drop((screen, keyboard));
     core.detach_terminal(&session, client).await;
+}
+
+fn running_frame(block: Option<&Block>) -> Message {
+    state_frame(json!({
+        "running_block": block.map(|block| &block.id),
+        "running_line": block.map(terminal_view::running_line),
+    }))
 }
 
 fn state_frame(state: Value) -> Message {
@@ -1395,8 +1515,19 @@ async fn run_button(
     let view = View::named_in(&form);
     let result = app
         .core
-        .run_button(&path.session, &path.group, &path.name)
+        .run_button(
+            &path.session,
+            &path.group,
+            &path.name,
+            Starts::WhenATerminalPageIsSized,
+        )
         .await;
+    if let Ok(Some(id)) = &result {
+        return Ok(navigate(
+            &headers,
+            &terminal_link(&path.session, id, &path.url(view)),
+        ));
+    }
     if !from_htmx(&headers) {
         return Ok(Redirect::to(&path.url(view)).into_response());
     }
@@ -1414,19 +1545,29 @@ async fn run_button(
 async fn start_button(
     State(app): State<App>,
     Path(path): Path<ButtonPath>,
+    headers: HeaderMap,
     form: Bytes,
-) -> Result<Html<String>, Fail> {
+) -> Answer {
+    let view = View::named_in(&form);
     let result = app
         .core
-        .start_and_run_button(&path.session, &path.group, &path.name)
+        .start_and_run_button(
+            &path.session,
+            &path.group,
+            &path.name,
+            Starts::WhenATerminalPageIsSized,
+        )
         .await;
-    path.card(
-        &app.core,
-        View::named_in(&form),
-        !matches!(result, Ok(Some(_))),
-        result.err().as_deref(),
-    )
-    .await
+    if let Ok(Some(id)) = &result {
+        return Ok(navigate(
+            &headers,
+            &terminal_link(&path.session, id, &path.url(view)),
+        ));
+    }
+    let card = path
+        .card(&app.core, view, true, result.err().as_deref())
+        .await?;
+    Ok(card.into_response())
 }
 
 async fn cancel_button(
@@ -1493,20 +1634,6 @@ impl ButtonRunPath {
         };
         (button, self.id)
     }
-}
-
-async fn button_input(
-    State(app): State<App>,
-    Path(run): Path<ButtonRunPath>,
-    Form(form): Form<HiddenInputForm>,
-) -> Result<Html<String>, Fail> {
-    let (path, id) = run.split();
-    path.require_running(&app.core, &id)?;
-    app.core
-        .send_hidden_input(&id, &form.value)
-        .await
-        .map_err(bad)?;
-    path.card(&app.core, View::Page, false, None).await
 }
 
 async fn button_interrupt(

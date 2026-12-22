@@ -104,7 +104,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     };
     format!(
         "<div class=\"block {side}{rejected}\" {live}><div class=\"bhead\">{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
-<span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{hidden_input}{agent_view}</div>",
+<span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{running}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
         rejected = if rejected_one_off { " rejected" } else { "" },
         who = if by_agent {
@@ -116,7 +116,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
         body = code_and_actions(block, reads_wait_for_a_click, language),
         output = output_view(block),
         hold_read = hold_read_button(block, reads_wait_for_a_click),
-        hidden_input = hidden_input_form(block),
+        running = running_actions(block),
     )
 }
 
@@ -145,10 +145,14 @@ pub fn state_badge(block: &Block) -> (&'static str, String) {
         BlockState::Pending => ("s-proposed", "proposed".to_string()),
         BlockState::Saved => ("s-draft", "saved".to_string()),
         BlockState::Rejected => ("s-draft", "rejected".to_string()),
-        BlockState::Queued | BlockState::Running if block.release_when_done => (
-            "s-proposed",
-            format!("{} · agent reads when done", state_word(block.state)),
-        ),
+        BlockState::Queued | BlockState::Running
+            if block.release_when_done && !block.typed_into =>
+        {
+            (
+                "s-proposed",
+                format!("{} · agent reads when done", state_word(block.state)),
+            )
+        }
         BlockState::Queued | BlockState::Running => {
             ("s-proposed", state_word(block.state).to_string())
         }
@@ -274,7 +278,7 @@ pub fn starts_folded(text: &str, state: BlockState) -> bool {
     text.lines().count() > 10 && matches!(state, BlockState::Finished | BlockState::Failed)
 }
 
-fn line_count(text: &str) -> String {
+pub(crate) fn line_count(text: &str) -> String {
     match text.lines().count() {
         1 => "1 line".to_string(),
         lines => format!("{lines} lines"),
@@ -301,7 +305,11 @@ fn last_run_output(block: &Block) -> String {
 
 fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
     let queued_or_running = matches!(block.state, BlockState::Queued | BlockState::Running);
-    if !(block.release_when_done && queued_or_running && reads_wait_for_a_click) {
+    if !(block.release_when_done
+        && !block.typed_into
+        && queued_or_running
+        && reads_wait_for_a_click)
+    {
         return String::new();
     }
     format!(
@@ -310,19 +318,24 @@ fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
     )
 }
 
-fn hidden_input_form(block: &Block) -> String {
+fn running_actions(block: &Block) -> String {
     if block.state != BlockState::Running {
         return String::new();
     }
-    hidden_input_actions(&format!("/b/{}", block.id))
+    format!(
+        "<div class=\"actions decide\">{open}<button class=\"no\" hx-post=\"/b/{id}/interrupt\" data-working=\"Interrupting…\">Interrupt</button></div>",
+        open = open_terminal_form(&block.session, &block.id, &format!("/b/{}", block.id)),
+        id = block.id,
+    )
 }
 
-pub(crate) fn hidden_input_actions(path: &str) -> String {
+pub(crate) fn open_terminal_form(session: &str, block: &str, back: &str) -> String {
     format!(
-        "<form class=\"actions decide\" method=\"post\" action=\"{path}/input\" hx-post=\"{path}/input\" autocomplete=\"off\">\
-<input type=\"password\" name=\"value\" placeholder=\"hidden input, such as a password\" autocomplete=\"off\" required>\
-<button type=\"submit\" data-working=\"Sending…\">Send</button>\
-<button class=\"no\" type=\"button\" hx-post=\"{path}/interrupt\" hx-params=\"none\" data-working=\"Interrupting…\">Interrupt</button></form>"
+        "<form method=\"get\" action=\"/sessions/{session}/terminal\"><input type=\"hidden\" name=\"block\" value=\"{block}\">\
+<input type=\"hidden\" name=\"back\" value=\"{back}\"><button class=\"primary\">Open terminal</button></form>",
+        session = esc(session),
+        block = esc(block),
+        back = esc(back),
     )
 }
 
@@ -352,20 +365,16 @@ fn output_view(block: &Block) -> String {
         return String::new();
     };
     let undecided = block.proposed_by_agent() && block.read == ReadDecision::Undecided;
-    let running = block.state == BlockState::Running;
-    let label = match (running, undecided) {
-        (true, _) => "output so far (only you see it)",
-        (false, true) => "output (only you see it so far)",
-        (false, false) => "output",
+    let label = match undecided {
+        true => "output (only you see it so far)",
+        false => "output",
     };
     let failed = if block.state == BlockState::Failed {
         " failed"
     } else {
         ""
     };
-    let actions = if running {
-        String::new()
-    } else if undecided {
+    let actions = if undecided {
         format!(
             "<div class=\"actions decide\"><button class=\"ok\" hx-post=\"/b/{id}/release\" data-working=\"Releasing…\">Let agent read</button>\
 <button class=\"no\" hx-post=\"/b/{id}/hide\" data-working=\"Hiding…\">Keep hidden</button></div>",
@@ -499,18 +508,6 @@ mod tests {
         assert!(
             output_view(&block).starts_with(
                 "<details class=\"part\" data-fold=\"output\" open><summary class=\"label\">output <span class=\"count\">· 10 lines</span></summary>"
-            ),
-            "{}",
-            output_view(&block)
-        );
-    }
-
-    #[test]
-    fn a_running_block_shows_its_long_output_so_far_open() {
-        let block = my_block(BlockState::Running, "seq 30", Some(&lines(30)));
-        assert!(
-            output_view(&block).starts_with(
-                "<details class=\"part\" data-fold=\"output\" open><summary class=\"label\">output so far (only you see it) <span class=\"count\">· 30 lines</span></summary>"
             ),
             "{}",
             output_view(&block)

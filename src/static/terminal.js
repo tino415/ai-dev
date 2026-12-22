@@ -56,10 +56,27 @@
     }
   }
 
-  function showRunningBlock(id) {
-    const banner = byId('banner');
-    banner.hidden = !id;
-    banner.textContent = id ? `Block ${id} is running here: what you type goes into its output.` : '';
+  function showRunningBlock(id, line) {
+    byId('banner').hidden = !id;
+    byId('running-line').textContent = id ? line : '';
+  }
+
+  let popupShown = false;
+
+  async function showThePopupOnceTheBlockEnded() {
+    if (!root.dataset.block || popupShown) return;
+    const query = new URLSearchParams({ block: root.dataset.block, back: root.dataset.back });
+    const response = await fetch(`${sessionPath()}/terminal/ended?${query}`).catch(() => null);
+    if (response?.status !== 200 || popupShown) return;
+    popupShown = true;
+    const popup = byId('ended');
+    popup.innerHTML = await response.text();
+    popup.hidden = false;
+    popup.querySelector('button')?.focus();
+  }
+
+  function sessionPath() {
+    return `/sessions/${encodeURIComponent(root.dataset.session)}`;
   }
 
   function sessionStopped() {
@@ -232,7 +249,7 @@
 
   function connect() {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const path = `/sessions/${encodeURIComponent(root.dataset.session)}/terminal/socket`;
+    const path = `${sessionPath()}/terminal/socket`;
     socket = new WebSocket(`${scheme}://${location.host}${path}?cols=${term.cols}&rows=${term.rows}`);
     socket.binaryType = 'arraybuffer';
     let stopped = false;
@@ -242,11 +259,13 @@
       show('connected', 'connected');
       sendSize();
       term.focus();
+      showThePopupOnceTheBlockEnded();
     };
     socket.onmessage = ({ data }) => {
       if (typeof data !== 'string') return term.write(new Uint8Array(data));
       const message = JSON.parse(data);
-      if ('running_block' in message) showRunningBlock(message.running_block);
+      if ('running_block' in message) showRunningBlock(message.running_block, message.running_line);
+      if (message.ended && message.ended === root.dataset.block) showThePopupOnceTheBlockEnded();
       if (message.clipboard) answerClipboard(message.clipboard);
       if (message.session === 'stopped') {
         stopped = true;
@@ -265,6 +284,33 @@
   }
 
   root.addEventListener('keydown', noteTyping, true);
+  root.addEventListener('paste', noteTyping, true);
+
+  byId('interrupt').addEventListener('click', event => {
+    event.target.disabled = true;
+    fetch(`${sessionPath()}/terminal/interrupt`, { method: 'POST' })
+      .finally(() => { event.target.disabled = false; });
+  });
+
+  byId('ended').addEventListener('click', async event => {
+    const button = event.target.closest('[data-post], [data-back], [data-stay]');
+    if (!button) return;
+    event.preventDefault();
+    if (button.hasAttribute('data-stay')) {
+      byId('ended').hidden = true;
+      return term?.focus();
+    }
+    if (button.dataset.post) {
+      button.disabled = true;
+      const response = await fetch(button.dataset.post, { method: 'POST', redirect: 'manual' }).catch(error => error);
+      if (!(response.type === 'opaqueredirect' || response.ok)) {
+        button.disabled = false;
+        byId('ended').querySelector('[data-error]').textContent = response instanceof Error ? response.message : await response.text();
+        return;
+      }
+    }
+    location.href = button.dataset.back;
+  });
 
   keys.addEventListener('pointerdown', event => event.preventDefault());
   keys.addEventListener('click', event => {

@@ -136,7 +136,7 @@ impl Mcp {
     }
 
     #[tool(
-        description = "Read a block by name. Set wait_seconds to wait up to 240 seconds for a run and read decision. Only released output is returned, in pages."
+        description = "Read a block by name. Set wait_seconds to wait up to 240 seconds for a run and read decision. Only released output is returned, in pages. A block that ran gives the columns of the terminal it ran in, so a line as wide as that may have been cut to fit."
     )]
     async fn read_block(&self, Parameters(args): Parameters<ReadBlockArgs>) -> String {
         let seconds = args.wait_seconds.unwrap_or_default();
@@ -196,9 +196,12 @@ impl Mcp {
         if let Some(note) = &block.note {
             view["note"] = json!(note);
         }
-        if block.hidden_input_sent {
-            view["owner_sent_hidden_input"] = json!(
-                "the owner typed hidden input, such as a password, into this block; its value is not shown"
+        if let (true, Some(columns)) = (block.state.has_ended(), block.columns) {
+            view["columns"] = json!(columns);
+        }
+        if block.typed_into {
+            view["owner_typed_into_the_terminal"] = json!(
+                "the owner typed into the terminal while this block ran; what was typed may show in the output"
             );
         }
         view["output"] = match (block.state, block.read, &block.output) {
