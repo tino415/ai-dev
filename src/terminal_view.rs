@@ -152,7 +152,7 @@ pub fn ended_popup(block: &Block, back: &str) -> String {
         .columns
         .map(|columns| format!(" · {columns} columns"))
         .unwrap_or_default();
-    let typed_into = match block.read_held_by_typing && undecided {
+    let typed_into = match block.typed_into && undecided {
         true => format!("<div class=\"why\">{TYPED_INTO}</div>"),
         false => String::new(),
     };

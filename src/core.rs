@@ -92,7 +92,7 @@ struct OpenPage {
     session: String,
     opened: Instant,
     last_typed: Option<Instant>,
-    sized: bool,
+    sized_at: Option<Instant>,
     requests: mpsc::UnboundedSender<ClipboardRequest>,
 }
 
@@ -152,7 +152,7 @@ struct State {
     blocks: Vec<Block>,
     last_activity: HashMap<String, Instant>,
     running: HashMap<String, RunningBlock>,
-    started_by_a_terminal_page: HashSet<String>,
+    started_by_a_terminal_page: HashMap<String, Instant>,
 }
 
 struct RunningBlock {
@@ -263,7 +263,7 @@ impl Core {
                 blocks,
                 last_activity: HashMap::new(),
                 running: HashMap::new(),
-                started_by_a_terminal_page: HashSet::new(),
+                started_by_a_terminal_page: HashMap::new(),
             }),
             session_locks: Mutex::new(HashMap::new()),
             one_off_file_lock: Mutex::new(()),
@@ -1067,7 +1067,7 @@ impl Core {
 
     async fn execute_block(&self, id: &str) {
         let Some(block) = self.block(id) else { return };
-        let started_by_a_terminal_page = self.state().started_by_a_terminal_page.remove(id);
+        let asked_on_a_terminal_page = self.state().started_by_a_terminal_page.remove(id);
         let session = match self.startable_session(&block.session) {
             Ok(session) => session,
             Err(error) => {
@@ -1085,8 +1085,9 @@ impl Core {
             let _ = self.set_session_stopped(id, true);
             return;
         }
-        if started_by_a_terminal_page {
-            self.wait_for_a_sized_terminal_page(&def.name).await;
+        if let Some(asked) = asked_on_a_terminal_page {
+            self.wait_for_a_terminal_page_sized_since(&def.name, asked)
+                .await;
         }
         let set = vars::effective(&self.state().vars, session.settings.profile.as_deref());
         let columns = self.tmux.columns(&def.name).await;
@@ -1107,21 +1108,18 @@ impl Core {
     pub fn start_when_a_terminal_page_is_sized(&self, id: &str) {
         self.state()
             .started_by_a_terminal_page
-            .insert(id.to_string());
+            .insert(id.to_string(), Instant::now());
     }
 
     pub fn start_at_once(&self, id: &str) {
         self.state().started_by_a_terminal_page.remove(id);
     }
 
-    async fn wait_for_a_sized_terminal_page(&self, session: &str) {
-        if self.a_terminal_page_has_sized(session) {
-            return;
-        }
+    async fn wait_for_a_terminal_page_sized_since(&self, session: &str, asked: Instant) {
         let deadline = tokio::time::Instant::now() + TERMINAL_PAGE_WAIT;
         loop {
             let sized = self.terminal_page_sized.notified();
-            if self.a_terminal_page_has_sized(session) {
+            if self.a_terminal_page_has_sized_since(session, asked) {
                 return tokio::time::sleep(SIZE_SETTLE).await;
             }
             if tokio::time::timeout_at(deadline, sized).await.is_err() {
@@ -1130,16 +1128,16 @@ impl Core {
         }
     }
 
-    fn a_terminal_page_has_sized(&self, session: &str) -> bool {
+    fn a_terminal_page_has_sized_since(&self, session: &str, asked: Instant) -> bool {
         self.pages()
             .open
             .values()
-            .any(|page| page.session == session && page.sized)
+            .any(|page| page.session == session && page.sized_at.is_some_and(|at| at >= asked))
     }
 
     pub fn terminal_page_sized_its_session(&self, page: u64) {
         if let Some(open) = self.pages().open.get_mut(&page) {
-            open.sized = true;
+            open.sized_at = Some(Instant::now());
         }
         self.terminal_page_sized.notify_waiters();
     }
@@ -1271,7 +1269,6 @@ impl Core {
         let released_by_policy = read_policy == Policy::Auto;
         let would_release =
             (released_by_policy || released_by_a_click) && block.proposed_by_agent();
-        block.read_held_by_typing = would_release && block.typed_into;
         if would_release && !block.typed_into {
             block.read = ReadDecision::Released;
         }
@@ -1287,7 +1284,6 @@ impl Core {
         block.state = BlockState::Running;
         block.rerun_ask = None;
         block.typed_into = false;
-        block.read_held_by_typing = false;
         block.columns = columns;
         let home = block.home.clone();
         drop(state);
@@ -1978,7 +1974,7 @@ impl Core {
                 session: session.to_string(),
                 opened: Instant::now(),
                 last_typed: None,
-                sized: false,
+                sized_at: None,
                 requests: sender,
             },
         );
@@ -2111,7 +2107,9 @@ impl Core {
         state.blocks.retain(|b| !b.is_button(session, group, name));
         state.blocks.push(block);
         if starts == Starts::WhenATerminalPageIsSized {
-            state.started_by_a_terminal_page.insert(id.clone());
+            state
+                .started_by_a_terminal_page
+                .insert(id.clone(), Instant::now());
         }
         self.queue_run(state, &id, None, None, false)?;
         Ok(Some(id))

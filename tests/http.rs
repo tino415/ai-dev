@@ -1687,3 +1687,26 @@ async fn the_popup_of_a_block_from_another_site_or_session_goes_back_to_its_own_
     );
     assert_eq!(elsewhere.status(), 204);
 }
+
+#[tokio::test]
+async fn the_popup_of_a_block_whose_back_hides_a_host_behind_a_tab_goes_back_to_its_own_page() {
+    let s = server_with_a_running_shell().await;
+    let block = s.propose("check", "echo checked");
+    s.core.approve_run(&block.id, None, None).unwrap();
+    s.wait_for_state(&block.id, BlockState::Finished).await;
+
+    let popup = s
+        .get_page(&format!(
+            "/sessions/sh/terminal/ended?block={}&back=%2F%09%2Fevil.example",
+            block.id
+        ))
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(
+        popup.contains(&format!(r#"data-back="/b/{}""#, block.id)),
+        "{popup}"
+    );
+}

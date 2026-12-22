@@ -375,7 +375,10 @@ async fn add_block(
         return Ok(navigate(&headers, &format!("/b/{id}")));
     }
     app.core.start_when_a_terminal_page_is_sized(&id);
-    app.core.approve_run(&id, None, None).map_err(bad)?;
+    if let Err(error) = app.core.approve_run(&id, None, None) {
+        app.core.start_at_once(&id);
+        return Err(bad(error));
+    }
     let back = format!("/b/{id}");
     Ok(navigate(
         &headers,
@@ -487,7 +490,11 @@ fn path_of_url(url: &str) -> Option<&str> {
 }
 
 fn is_a_local_path(path: &str) -> bool {
-    path.starts_with('/') && !path.starts_with("//") && !path.contains('\\')
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path
+            .chars()
+            .any(|c| c == '\\' || c.is_ascii_control() || c.is_whitespace())
 }
 
 fn terminal_link(session: &str, block: &str, back: &str) -> String {
@@ -538,7 +545,7 @@ async fn start_and_run_block(
         .core
         .block(&id)
         .map(|block| block.session)
-        .unwrap_or_default();
+        .ok_or((StatusCode::GONE, blocks::GONE.to_string()))?;
     let back = page_the_run_was_asked_on(&headers).unwrap_or_else(|| format!("/b/{id}"));
     Ok(navigate(&headers, &terminal_link(&session, &id, &back)))
 }

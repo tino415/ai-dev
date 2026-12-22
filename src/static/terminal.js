@@ -59,6 +59,7 @@
   function showRunningBlock(id, line) {
     byId('banner').hidden = !id;
     byId('running-line').textContent = id ? line : '';
+    if (!id) showThePopupOnceTheBlockEnded();
   }
 
   let popupShown = false;
@@ -285,10 +286,14 @@
 
   root.addEventListener('keydown', noteTyping, true);
   root.addEventListener('paste', noteTyping, true);
+  root.addEventListener('input', noteTyping, true);
+  root.addEventListener('compositionend', noteTyping, true);
 
   byId('interrupt').addEventListener('click', event => {
     event.target.disabled = true;
     fetch(`${sessionPath()}/terminal/interrupt`, { method: 'POST' })
+      .then(async response => { if (!response.ok) throw new Error(await response.text()); })
+      .catch(error => { byId('running-line').textContent = error.message; })
       .finally(() => { event.target.disabled = false; });
   });
 

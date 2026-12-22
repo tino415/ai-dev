@@ -166,7 +166,7 @@ async fn typing_into_a_block_holds_back_its_one_click_release() {
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
     assert_eq!(done.read, ReadDecision::Undecided);
-    assert!(done.read_held_by_typing);
+    assert!(done.typed_into);
 }
 
 #[tokio::test]
@@ -192,7 +192,7 @@ async fn a_block_nobody_typed_into_keeps_its_one_click_release() {
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
     assert_eq!(done.read, ReadDecision::Released);
-    assert!(!done.read_held_by_typing);
+    assert!(!done.typed_into);
 }
 
 #[tokio::test]

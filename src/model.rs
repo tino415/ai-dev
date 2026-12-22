@@ -191,8 +191,6 @@ pub struct Block {
     pub session_stopped: bool,
     #[serde(default)]
     pub typed_into: bool,
-    #[serde(skip)]
-    pub read_held_by_typing: bool,
     #[serde(default)]
     pub columns: Option<u16>,
     #[serde(skip)]
@@ -229,7 +227,6 @@ impl Block {
             read: ReadDecision::Undecided,
             session_stopped: false,
             typed_into: false,
-            read_held_by_typing: false,
             columns: None,
             release_when_done: false,
             rerun_ask: None,
@@ -242,7 +239,6 @@ impl Block {
         self.output = None;
         self.read = ReadDecision::Undecided;
         self.typed_into = false;
-        self.read_held_by_typing = false;
         self.columns = None;
     }
 
