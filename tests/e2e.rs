@@ -2852,3 +2852,71 @@ async fn screenshots_of_terminal_block_ended() {
 
     ui.screenshot(&server, "terminal-block-ended").await;
 }
+
+fn output_box_shows_twenty_lines_at_most(output: &str) -> String {
+    format!(
+        "(() => {{ const box = document.querySelector({output:?}); const style = getComputedStyle(box); \
+const lines = (box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)) / parseFloat(style.lineHeight); \
+return lines <= 20.01 && lines > 19.5 && box.scrollHeight > box.clientHeight; }})()"
+    )
+}
+
+fn sits_in_the_window(button: &str) -> String {
+    format!(
+        "(() => {{ const box = document.querySelector({button:?})?.getBoundingClientRect(); \
+return !!box && box.top >= 0 && box.bottom <= innerHeight; }})()"
+    )
+}
+
+#[tokio::test]
+async fn two_thousand_lines_of_output_scroll_in_a_box_that_keeps_the_decision_in_reach() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    let id = agent
+        .propose("count", "seq 2000", "to see two thousand lines")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    let block = format!("#b-{id}");
+
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("{block} button.primary"))
+        .await;
+    assert!(popup.contains("2000"), "{popup}");
+    ui.wait_until(
+        "the popup's output in a box of twenty lines",
+        &output_box_shows_twenty_lines_at_most("#ended pre.out"),
+    )
+    .await;
+    ui.wait_until(
+        "Let agent read in the window",
+        &sits_in_the_window("#ended button.ok"),
+    )
+    .await;
+
+    open_detail(&ui, &server, &id).await;
+    let _: bool = ui
+        .eval(&format!(
+            "(() => {{ document.querySelector('{block} details[data-fold=output]').open = true; \
+             document.querySelector('{block} .actions.decide button.ok').scrollIntoView({{ block: 'end' }}); return true; }})()"
+        ))
+        .await;
+    ui.wait_until(
+        "the block's output in a box of twenty lines",
+        &output_box_shows_twenty_lines_at_most(&format!("{block} pre.out")),
+    )
+    .await;
+    let output_bottom_to_decision: f64 = ui
+        .eval(&format!(
+            "document.querySelector('{block} .actions.decide button.ok').getBoundingClientRect().top - \
+             document.querySelector('{block} pre.out').getBoundingClientRect().bottom"
+        ))
+        .await;
+    assert!(
+        output_bottom_to_decision < 100.0,
+        "Let agent read sits {output_bottom_to_decision}px below the output"
+    );
+}
