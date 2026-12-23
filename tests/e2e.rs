@@ -2091,6 +2091,7 @@ async fn find_in_the_nav_picks_a_button_and_lands_on_its_place_on_buttons() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    on_a_desktop(&ui).await;
     ui.open(&server.url("/sessions")).await;
 
     ui.click("header nav a.finder").await;
@@ -2116,6 +2117,7 @@ async fn find_lands_on_a_button_without_a_group_whose_run_leads_back_to_buttons(
         "# Counts down\nfor n in 3 2 1; do echo $n; sleep 0.3; done; echo liftoff\n",
     )
     .unwrap();
+    on_a_desktop(&ui).await;
     ui.open(&server.url("/sessions")).await;
 
     ui.click("header nav a.finder").await;
@@ -3301,4 +3303,137 @@ async fn two_thousand_lines_of_output_scroll_in_a_box_that_keeps_the_decision_in
         output_bottom_to_decision < 100.0,
         "Let agent read sits {output_bottom_to_decision}px below the output"
     );
+}
+
+async fn on_a_desktop(ui: &Ui) {
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(1280, 900, 1.0, false))
+        .await
+        .unwrap();
+}
+
+async fn on_a_phone(ui: &Ui) {
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(390, 844, 2.0, true))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn on_a_phone_more_opens_a_sheet_with_profiles_and_sign_out_that_escape_and_the_scrim_close()
+{
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+    let sheet_shows = "getComputedStyle(document.querySelector('.tabbar .sheet')).display !== 'none' \
+         && !document.querySelector('.scrim').hidden";
+    let sheet_hidden = "getComputedStyle(document.querySelector('.tabbar .sheet')).display === 'none' \
+         && document.querySelector('.scrim').hidden";
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until("the More sheet opened", sheet_shows).await;
+    assert_eq!(
+        ui.text(".tabbar .sheet")
+            .await
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["Profiles", "Sign", "out"]
+    );
+    ui.press(".tabbar .more > button.tab", "Escape").await;
+    ui.wait_until("Escape closed the More sheet", sheet_hidden)
+        .await;
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until("the More sheet opened again", sheet_shows)
+        .await;
+    ui.eval::<bool>("(document.querySelector('.scrim').click(), true)")
+        .await;
+    ui.wait_until("the scrim closed the More sheet", sheet_hidden)
+        .await;
+}
+
+#[tokio::test]
+async fn on_a_phone_the_find_tab_opens_the_finder() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+
+    ui.click(".tabbar a.tab[href='#find']").await;
+
+    ui.wait_until(
+        "the finder opened with its field focused",
+        "document.activeElement === document.querySelector('#finder input')",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_pressed_button_of_a_plain_form_shows_a_spinner_and_its_working_word_and_the_bar_at_the_top()
+ {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    ui.open(&server.url("/profiles")).await;
+
+    let pressed: Value = ui
+        .eval(
+            "(() => { addEventListener('submit', (event) => event.preventDefault()); \
+             const form = document.querySelector('form[action=\"/profiles\"]'); \
+             form.querySelector('[name=name]').value = 'prod'; \
+             const button = form.querySelector('button'); \
+             form.requestSubmit(button); \
+             return { label: button.innerHTML, disabled: button.disabled, \
+                      navigating: document.documentElement.classList.contains('is-navigating') }; })()",
+        )
+        .await;
+
+    assert_eq!(
+        pressed,
+        serde_json::json!({
+            "label": "<span class=\"spin\"></span>Creating…",
+            "disabled": true,
+            "navigating": true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn ran_starts_folded_on_a_phone_and_a_group_unfolded_stays_open_after_the_list_is_redrawn() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+    let redraw = "(() => { \
+         const groups = '<div id=\"groups\"><details class=\"grp\" data-group=\"asks\" open><summary>Asks to run</summary></details>\
+<details class=\"grp\" data-group=\"ran\" open><summary>Ran</summary></details></div>'; \
+         if (!document.getElementById('groups')) document.querySelector('main').insertAdjacentHTML('beforeend', '<div id=\"groups\"></div>'); \
+         htmx.swap('#groups', groups, { swapStyle: 'outerHTML' }); return true; })()";
+    let ran = "document.querySelector('details.grp[data-group=ran]')";
+
+    ui.eval::<bool>(redraw).await;
+    ui.wait_until(
+        "Ran folded and Asks to run open",
+        &format!(
+            "{ran}.open === false && document.querySelector('details.grp[data-group=asks]').open"
+        ),
+    )
+    .await;
+
+    ui.click("details.grp[data-group=ran] > summary").await;
+    ui.wait_until("Ran unfolded", &format!("{ran}.open")).await;
+    ui.eval::<bool>(redraw).await;
+    ui.wait_until(
+        "Ran stays open after the redraw",
+        &format!("{ran}.open === true"),
+    )
+    .await;
 }

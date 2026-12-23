@@ -996,7 +996,7 @@ async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_wi
     );
 
     let page = s.blocks_page(&cookie, "/buttons").await;
-    assert!(!page.contains("<h3>"));
+    assert!(!page.contains("<h3"));
     let rows: Value = s
         .client
         .get(format!("{}/find", s.base))
@@ -1447,7 +1447,7 @@ async fn a_button_page_shows_its_description_script_and_last_output() {
     assert!(page.contains("Checks the disk"), "{page}");
     assert!(page.contains("checked-output"));
     assert!(page.contains(r#"<pre class="out last-run""#));
-    assert!(page.contains(r#"<a href="/buttons">← Buttons</a>"#));
+    assert!(page.contains(r#"<a class="back" href="/buttons">← Buttons</a>"#));
     assert!(page.contains(r#"<input type="hidden" name="from" value="page">"#));
     s.core.stop_session("sh").await;
 }
@@ -1495,7 +1495,7 @@ async fn an_unknown_button_page_answers_not_found_with_a_link_back_to_buttons() 
             .text()
             .await
             .unwrap()
-            .contains(r#"<a href="/buttons">← Buttons</a>"#)
+            .contains(r#"<a class="back" href="/buttons">← Buttons</a>"#)
     );
 }
 
@@ -1529,7 +1529,7 @@ async fn an_unknown_url_answers_not_found_with_a_page_linking_back_to_buttons() 
 
     assert_eq!(response.status(), 404);
     assert!(response.text().await.unwrap().contains(
-        r#"<p class="err">There is no page at <code>/sessoins</code>.</p><p><a href="/buttons">← Buttons</a></p>"#
+        r#"<p class="err mono">There is no page at <code>/sessoins</code>.</p><a class="back" href="/buttons">← Buttons</a>"#
     ));
 }
 

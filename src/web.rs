@@ -30,7 +30,7 @@ use crate::buttons::{self, View};
 use crate::core::{
     Change, ClipboardAnswer, Core, ListedSession, PageRequest, Starts, VariableScope,
 };
-use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
+use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, Section, esc, page, sign_in_page};
 use crate::model::*;
 use crate::question::{Asks, PageReply, Question};
 use crate::sessions::{Contents, Folder, setup_lines};
@@ -294,7 +294,11 @@ async fn detail(
         Some(block) => {
             Html(blocks::detail(&app.core, &block, q.filter(), version).await).into_response()
         }
-        None => (StatusCode::GONE, Html(page("Blocks", blocks::GONE))).into_response(),
+        None => (
+            StatusCode::GONE,
+            Html(page("Blocks", Section::Queue, blocks::GONE)),
+        )
+            .into_response(),
     }
 }
 
@@ -634,7 +638,7 @@ async fn sessions_page(State(app): State<App>, Query(copy_from): Query<CopyFrom>
         "<div class=\"panel\"><h2>Sessions</h2>{rows}</div>{new_session}",
         new_session = new_session_panel(copied.as_ref().map(|session| &session.def)),
     );
-    Html(page("Sessions", &body))
+    Html(page("Sessions", Section::Sessions, &body))
 }
 
 fn session_row(core: &Core, listed: &ListedSession) -> String {
@@ -1293,19 +1297,21 @@ async fn profiles_page(State(app): State<App>) -> Html<String> {
                 })
                 .collect();
             format!(
-                "<div class=\"panel\"><h2>{p}</h2><table class=\"vars\">{rows}</table>\
-<form method=\"post\" action=\"/profiles/{p}/var\" class=\"row\"><input name=\"name\" placeholder=\"name\" required>\
-<input name=\"value\" placeholder=\"value\"><label class=\"policy\"><input type=\"checkbox\" name=\"secret\" value=\"1\"> secret</label>\
+                "<h2 class=\"sec name\">{p} <span class=\"n\">{count}</span></h2><div><table class=\"vars\">{rows}</table>\
+<form method=\"post\" action=\"/profiles/{p}/var\" class=\"vform\"><input name=\"name\" placeholder=\"name\" required>\
+<input name=\"value\" placeholder=\"value\"><label class=\"chk\"><input type=\"checkbox\" name=\"secret\" value=\"1\"> secret</label>\
 <button data-working=\"Saving…\">Set</button></form></div>",
-                p = esc(profile)
+                p = esc(profile),
+                count = counted(set.len(), "variable")
             )
         })
         .collect();
     Html(page(
         "Profiles",
+        Section::Profiles,
         &format!(
-            "{sections}<div class=\"panel\"><h2>New profile</h2><form method=\"post\" action=\"/profiles\" class=\"row\">\
-<input name=\"name\" placeholder=\"prod\" required><button data-working=\"Creating…\">Create</button></form></div>"
+            "{sections}<h2 class=\"sec\">New profile</h2><form method=\"post\" action=\"/profiles\" class=\"vform\">\
+<input name=\"name\" placeholder=\"prod\" required><button class=\"ok\" data-working=\"Creating…\">Create</button></form>"
         ),
     ))
 }
@@ -1347,8 +1353,8 @@ async fn delete_profile_var(
 async fn login_page() -> Html<String> {
     Html(sign_in_page(
         "Sign in",
-        "<div class=\"panel\"><h2>Sign in</h2><button id=\"go\" class=\"primary\">Sign in with passkey</button> \
-<span id=\"msg\" class=\"err\"></span><p class=\"policy\">First time? <a href=\"/enroll\">Enroll a passkey</a> \
+        "<div class=\"signin\"><h2 class=\"sec\">Sign in</h2><div class=\"row\"><button id=\"go\" class=\"primary\">Sign in with passkey</button></div>\
+<span id=\"msg\" class=\"err mono\"></span><p class=\"policy\">First time? <a href=\"/enroll\">Enroll a passkey</a> \
 with a code from <code>ai-dev enroll</code>.</p></div>",
         &format!(
             "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>login().catch(e=>msg.textContent=e.message);"
@@ -1359,8 +1365,8 @@ with a code from <code>ai-dev enroll</code>.</p></div>",
 async fn enroll_page() -> Html<String> {
     Html(sign_in_page(
         "Enroll",
-        "<div class=\"panel\"><h2>Enroll a passkey</h2><div class=\"row\"><input id=\"code\" placeholder=\"code from ai-dev enroll\">\
-<button id=\"go\" class=\"primary\">Enroll</button></div><p id=\"msg\" class=\"err\"></p></div>",
+        "<div class=\"signin\"><h2 class=\"sec\">Enroll a passkey</h2><div class=\"row\"><input id=\"code\" placeholder=\"code from ai-dev enroll\">\
+<button id=\"go\" class=\"primary\">Enroll</button></div><p id=\"msg\" class=\"err mono\"></p></div>",
         &format!(
             "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>enroll(code.value).catch(e=>msg.textContent=e.message);"
         ),
@@ -1510,16 +1516,20 @@ async fn finder_rows(State(app): State<App>) -> Json<Value> {
 async fn buttons_page(State(app): State<App>) -> Result<Html<String>, Fail> {
     Ok(Html(page(
         "Buttons",
+        Section::Buttons,
         &crate::buttons::render(&app.core).map_err(bad)?,
     )))
 }
 
 async fn not_found(uri: Uri) -> (StatusCode, Html<String>) {
     let body = format!(
-        r#"<p class="err">There is no page at <code>{}</code>.</p><p><a href="/buttons">← Buttons</a></p>"#,
+        r#"<p class="err mono">There is no page at <code>{}</code>.</p><a class="back" href="/buttons">← Buttons</a>"#,
         esc(uri.path())
     );
-    (StatusCode::NOT_FOUND, Html(page("Not found", &body)))
+    (
+        StatusCode::NOT_FOUND,
+        Html(page("Not found", Section::NotInMenu, &body)),
+    )
 }
 
 async fn button_page(State(app): State<App>, Path(path): Path<ButtonPath>) -> Response {
@@ -1531,13 +1541,14 @@ async fn button_page(State(app): State<App>, Path(path): Path<ButtonPath>) -> Re
     if unknown && path.run(core).is_none() {
         return (
             StatusCode::NOT_FOUND,
-            Html(page("Buttons", &buttons::unknown_page())),
+            Html(page("Buttons", Section::Buttons, &buttons::unknown_page())),
         )
             .into_response();
     }
     let card = path.card_alone(core, View::Page, false, None);
     Html(page(
         &path.name,
+        Section::Buttons,
         &buttons::render_page(core, &path.session, &card).await,
     ))
     .into_response()

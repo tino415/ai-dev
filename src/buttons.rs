@@ -163,48 +163,65 @@ impl View {
 }
 
 pub fn render(core: &Core) -> Result<String> {
-    let mut html = String::new();
-    let mut rows = String::new();
-    let mut current_session = String::new();
-    let mut current_group = String::new();
-    for button in list(core)? {
-        if current_session != button.session {
-            close_rows(&mut html, &mut rows);
-            current_session = button.session.clone();
-            current_group = String::new();
-            write!(html, "<h2>{}</h2>", esc(&current_session)).unwrap();
-        }
-        if current_group != button.group {
-            close_rows(&mut html, &mut rows);
-            current_group = button.group.clone();
-            write!(html, "<h3>{}</h3>", esc(&current_group)).unwrap();
-        }
-        if let Some(error) = button.error {
-            close_rows(&mut html, &mut rows);
-            write!(html, "<p class=err>{}</p>", esc(&error)).unwrap();
-            continue;
-        }
-        rows.push_str(&card(core, &button, View::List, false, None));
+    let buttons = list(core)?;
+    if buttons.is_empty() {
+        return Ok(NO_BUTTONS.into());
     }
-    close_rows(&mut html, &mut rows);
-    if html.is_empty() {
-        html.push_str(
-            "No buttons yet. Put a file in sessions/&lt;session&gt;/ or in a group folder inside it.",
+    let mut html = String::new();
+    for of_session in buttons.chunk_by(|a, b| a.session == b.session) {
+        write!(
+            html,
+            "<h2 class=\"sec name\">{}{}</h2>",
+            esc(&of_session[0].session),
+            button_count(of_session)
         )
+        .unwrap();
+        for of_group in of_session.chunk_by(|a, b| a.group == b.group) {
+            let rows = rows_and_errors(core, of_group);
+            match of_group[0].group.as_str() {
+                "" => html.push_str(&rows),
+                group => write!(
+                    html,
+                    r#"<div><h3 class="grp">{}</h3>{rows}</div>"#,
+                    esc(group)
+                )
+                .unwrap(),
+            }
+        }
     }
     Ok(html)
 }
 
-fn close_rows(html: &mut String, rows: &mut String) {
-    if !rows.is_empty() {
-        write!(html, r#"<div class="rows">{rows}</div>"#).unwrap();
-        rows.clear();
+const NO_BUTTONS: &str = "<div class=\"empty\"><span class=\"big\">No buttons yet.</span>\
+<span class=\"mono\">Put a file in sessions/&lt;session&gt;/ or in a group folder inside it.</span></div>";
+
+fn button_count(of_session: &[Button]) -> String {
+    match of_session.iter().filter(|b| b.error.is_none()).count() {
+        0 => String::new(),
+        1 => r#" <span class="n">1 button</span>"#.into(),
+        count => format!(r#" <span class="n">{count} buttons</span>"#),
     }
+}
+
+fn rows_and_errors(core: &Core, buttons: &[Button]) -> String {
+    buttons
+        .chunk_by(|a, b| a.error.is_none() && b.error.is_none())
+        .map(|chunk| match &chunk[0].error {
+            Some(error) => format!("<p class=err>{}</p>", esc(error)),
+            None => {
+                let rows: String = chunk
+                    .iter()
+                    .map(|button| card(core, button, View::List, false, None))
+                    .collect();
+                format!(r#"<div class="rows">{rows}</div>"#)
+            }
+        })
+        .collect()
 }
 
 pub async fn render_page(core: &Core, session: &str, card: &str) -> String {
     format!(
-        r#"<p><a href="/buttons">← Buttons</a></p>{}{card}"#,
+        r#"<a class="back" href="/buttons">← Buttons</a>{}{card}"#,
         session_line(core, session).await
     )
 }
@@ -216,7 +233,7 @@ pub async fn session_line_update(core: &Core, session: &str) -> String {
 }
 
 pub fn unknown_page() -> String {
-    r#"<p class="err">There is no such button.</p><p><a href="/buttons">← Buttons</a></p>"#.into()
+    r#"<p class="err mono">There is no such button.</p><a class="back" href="/buttons">← Buttons</a>"#.into()
 }
 
 pub const UNKNOWN_BUTTON: &str = "unknown button";
@@ -239,7 +256,7 @@ pub fn gone(session: &str, group: &str, name: &str, reason: &str, view: View) ->
     match view {
         View::List => {
             format!(
-                r#"<article class="r" id="{id}"><b>{name}</b><p class="err">{reason}</p></article>"#
+                r#"<article class="r btn-row" id="{id}"><b>{name}</b><p class="err">{reason}</p></article>"#
             )
         }
         View::Page => format!(
@@ -269,10 +286,11 @@ pub fn card(
         View::List => "",
         View::Page => r#"<input type="hidden" name="from" value="page">"#,
     };
-    let (action, confirmation) = match run.as_ref() {
-        Some(b) if matches!(b.state, BlockState::Queued | BlockState::Running) => {
-            (in_progress(b, &path, view), String::new())
-        }
+    let in_flight = run
+        .as_ref()
+        .filter(|b| matches!(b.state, BlockState::Queued | BlockState::Running));
+    let (action, confirmation) = match in_flight {
+        Some(b) => (in_progress(b, &path, view), String::new()),
         _ if button.error.is_some() => (String::new(), String::new()),
         _ if stopped => (
             String::new(),
@@ -285,6 +303,7 @@ pub fn card(
             String::new(),
         ),
     };
+    let running = if in_flight.is_some() { " run" } else { "" };
     let error = error
         .or(button.error.as_deref())
         .map(|text| format!("<p class=err>{}</p>", esc(text)))
@@ -292,7 +311,7 @@ pub fn card(
     let swap = r#"hx-target="closest article" hx-swap="outerHTML" hx-sync="closest article:drop""#;
     match view {
         View::List => format!(
-            r#"<article class="r" id="{id}" {swap}><a href="{path}"><b>{name}</b></a>{action}{error}{confirmation}</article>"#
+            r#"<article class="r btn-row{running}" id="{id}" {swap}><a href="{path}"><b>{name}</b></a>{action}{error}{confirmation}</article>"#
         ),
         View::Page => {
             let language = core.session(session).map(|s| Language::of(s.def.preset));
@@ -312,8 +331,11 @@ pub fn card(
 fn in_progress(run: &Block, path: &str, view: View) -> String {
     let label = format!("{:?}…", run.state);
     match view {
-        View::List => format!(r#"<span class="busy"{}>{label}</span>"#, poll(run, path)),
-        View::Page => label,
+        View::List => format!(
+            r#"<span class="busy"{}><span class="spin"></span>{label}</span>"#,
+            poll(run, path)
+        ),
+        View::Page => format!(r#"<span class="busy"><span class="spin"></span>{label}</span>"#),
     }
 }
 
@@ -346,7 +368,7 @@ fn output(run: Option<&Block>, path: &str) -> String {
         polling = poll(block, path);
     }
     format!(
-        r#"<p class="policy">Last run · {:?}</p><pre class="out last-run"{polling}>{output}</pre>{controls}"#,
+        r#"<div class="label">Last run · {:?}</div><pre class="out last-run"{polling}>{output}</pre>{controls}"#,
         block.state
     )
 }

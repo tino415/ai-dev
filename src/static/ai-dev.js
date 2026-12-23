@@ -52,19 +52,27 @@
     flash.hidden = false;
   }
 
+  const labels = new WeakMap();
+  const submitters = new WeakMap();
+
   function working(button) {
     if (!button || button.tagName !== 'BUTTON' || button.disabled) return;
-    button.dataset.label = button.textContent;
-    button.textContent = button.dataset.working || 'Working…';
+    labels.set(button, button.innerHTML);
+    button.replaceChildren(spinner(), button.dataset.working || 'Working…');
+    button.classList.add('is-working');
     button.disabled = true;
   }
 
   function restore(button) {
-    if (!button || button.dataset.label === undefined) return;
-    button.textContent = button.dataset.label;
-    delete button.dataset.label;
+    if (!button || !labels.has(button)) return;
+    button.innerHTML = labels.get(button);
+    labels.delete(button);
+    button.classList.remove('is-working');
     button.disabled = false;
   }
+
+  const spinner = () => Object.assign(document.createElement('span'), { className: 'spin' });
+  const pressed = (elt) => (elt?.tagName === 'FORM' ? submitters.get(elt) : elt);
 
   document.addEventListener('htmx:sseBeforeMessage', (event) => {
     const target = event.target;
@@ -98,12 +106,23 @@
     }
   });
 
-  document.addEventListener('htmx:beforeRequest', (event) => working(event.detail.elt));
-  document.addEventListener('htmx:afterRequest', (event) => { restore(event.detail.elt); later(); });
+  document.addEventListener('htmx:beforeRequest', (event) => {
+    working(pressed(event.detail.elt));
+    requestStarted(event.detail.elt);
+  });
+  document.addEventListener('htmx:afterRequest', (event) => {
+    restore(pressed(event.detail.elt));
+    requestEnded(event.detail.elt);
+    later();
+  });
   document.addEventListener('htmx:responseError', (event) => showError(event.detail.xhr.responseText || event.detail.xhr.statusText));
   document.addEventListener('htmx:sendError', () => showError('the server did not answer'));
+  document.addEventListener('submit', (event) => submitters.set(event.target, event.submitter), true);
   document.addEventListener('submit', (event) => {
-    if (!event.defaultPrevented && event.target.method === 'post') working(event.submitter);
+    if (event.defaultPrevented) return;
+    const form = event.target;
+    if (form.method === 'post' || event.submitter?.dataset.working !== undefined) working(event.submitter);
+    if (!form.target) leaving();
   });
 
   document.addEventListener('pointerdown', (event) => { pointerIn = event.target; }, true);
@@ -187,10 +206,11 @@
   });
 
   const onMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-  const finderLink = () => document.querySelector('header nav a.finder');
+  const finderLink = () => document.querySelector('a[href="#find"]');
   let finder = null;
 
-  if (onMac && finderLink()) finderLink().querySelector('kbd').textContent = '⌘ K';
+  const finderKey = document.querySelector('a.finder kbd');
+  if (onMac && finderKey) finderKey.textContent = '⌘ K';
 
   function isFinderKey(event) {
     const modifier = onMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
@@ -209,8 +229,9 @@
   });
 
   document.addEventListener('click', (event) => {
-    if (!event.target.closest('header nav a.finder')) return;
+    if (!event.target.closest('a[href="#find"]')) return;
     event.preventDefault();
+    showMore(false);
     openFinder();
   });
 
@@ -220,7 +241,8 @@
     over.className = 'over';
     over.id = 'finder';
     over.innerHTML = '<div class="palette" role="dialog" aria-label="Find a block or a button">'
-      + '<input placeholder="block or button name" autocomplete="off" autocapitalize="none" spellcheck="false">'
+      + '<div class="in"><span class="g">⌕</span>'
+      + '<input placeholder="block or button name" autocomplete="off" autocapitalize="none" spellcheck="false"></div>'
       + '<div class="rows"></div>'
       + '<div class="hint"><kbd>↑</kbd> <kbd>↓</kbd> move · <kbd>Enter</kbd> opens · <kbd>Esc</kbd> closes</div></div>';
     document.body.append(over);
@@ -231,6 +253,7 @@
     });
     finder.input.addEventListener('input', () => { finder.selected = 0; showRows(); });
     finder.input.addEventListener('keydown', moveOrOpen);
+    finder.list.replaceChildren(...placeholderRows());
     finder.input.focus();
     const opened = finder;
     const rows = await finderRows();
@@ -250,6 +273,16 @@
     } catch {
       return null;
     }
+  }
+
+  function placeholderRows() {
+    return ['60%', '40%', '70%'].map((width) => {
+      const row = Object.assign(document.createElement('div'), { className: 'skelrow' });
+      const name = Object.assign(document.createElement('span'), { className: 'skel' });
+      name.style.width = width;
+      row.append(name, Object.assign(document.createElement('span'), { className: 'skel' }));
+      return row;
+    });
   }
 
   function closeFinder() {
@@ -335,7 +368,114 @@
       const chosen = finder.shown[finder.selected];
       if (!chosen) return;
       closeFinder();
+      if (leavesThePage(chosen.row.href)) leaving();
       location.assign(chosen.row.href);
     }
   }
+
+  function showMore(open) {
+    const more = document.querySelector('.tabbar .more');
+    if (!more) return;
+    more.classList.toggle('open', open);
+    more.querySelector('button.tab').setAttribute('aria-expanded', String(open));
+    document.querySelector('.scrim').hidden = !open;
+  }
+
+  const moreIsOpen = () => !!document.querySelector('.tabbar .more.open');
+
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('.tabbar .more > button.tab')) showMore(!moreIsOpen());
+    else if (event.target.matches('.scrim')) showMore(false);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && moreIsOpen()) showMore(false);
+  });
+
+  const groupKey = (group) => `ai-dev.group.${group.dataset.group}`;
+  const phone = window.matchMedia('(max-width: 800px)');
+
+  function storedGroupFold(group) {
+    try { return localStorage.getItem(groupKey(group)); } catch { return null; }
+  }
+
+  function rememberGroupFold(group, fold) {
+    try { localStorage.setItem(groupKey(group), fold); } catch {}
+  }
+
+  function applyGroupFolds() {
+    for (const group of document.querySelectorAll('details.grp[data-group]')) {
+      const fold = storedGroupFold(group);
+      if (fold) group.open = fold === 'open';
+      else if (group.dataset.group === 'ran' && phone.matches) group.open = false;
+    }
+  }
+
+  document.addEventListener('click', (event) => {
+    const group = event.target.closest('details.grp[data-group] > summary')?.parentElement;
+    if (group) rememberGroupFold(group, group.open ? 'folded' : 'open');
+  });
+  for (const name of ['htmx:load', 'htmx:afterSwap', 'htmx:afterSettle']) {
+    document.addEventListener(name, applyGroupFolds);
+  }
+  applyGroupFolds();
+
+  let requestsInFlight = 0;
+  let pageIsLeaving = false;
+  const polls = (elt) => /^\s*every\b/.test(elt?.getAttribute?.('hx-trigger') || '');
+
+  function showProgress() {
+    document.documentElement.classList.toggle('is-navigating', pageIsLeaving || requestsInFlight > 0);
+  }
+
+  function requestStarted(elt) {
+    if (polls(elt)) return;
+    requestsInFlight += 1;
+    showProgress();
+  }
+
+  function requestEnded(elt) {
+    if (polls(elt)) return;
+    requestsInFlight = Math.max(requestsInFlight - 1, 0);
+    showProgress();
+  }
+
+  function leaving(link) {
+    pageIsLeaving = true;
+    showProgress();
+    if (link?.matches('nav.dnav a, .tabbar a.tab')) markPending(link);
+  }
+
+  function markPending(link) {
+    link.classList.add('pending');
+    link.querySelector('svg')?.setAttribute('hidden', '');
+    link.prepend(spinner());
+  }
+
+  function leavesThePage(href) {
+    const url = new URL(href, location.href);
+    return url.origin === location.origin
+      && (url.pathname !== location.pathname || url.search !== location.search);
+  }
+
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href]');
+    if (!link || event.defaultPrevented || event.button !== 0) return;
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (link.target || link.hasAttribute('download') || link.getAttribute('href').startsWith('#')) return;
+    if (leavesThePage(link.href)) leaving(link);
+  });
+
+  window.addEventListener('pageshow', (event) => {
+    if (!event.persisted) return;
+    pageIsLeaving = false;
+    showProgress();
+    document.querySelectorAll('button.is-working').forEach(restore);
+    for (const link of document.querySelectorAll('a.pending')) {
+      link.classList.remove('pending');
+      link.querySelector('.spin')?.remove();
+      link.querySelector('svg')?.removeAttribute('hidden');
+    }
+    showMore(false);
+  });
 })();

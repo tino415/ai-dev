@@ -2,7 +2,7 @@ use crate::block_view::{
     block_view, composer_card, live, policy_text, session_i_last_ran_in, state_badge,
 };
 use crate::core::{Core, UNKNOWN_SESSION};
-use crate::html::{blocks_page, esc, page};
+use crate::html::{Section, blocks_page, esc, page};
 use crate::model::Block;
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -13,6 +13,7 @@ pub fn new_block(core: &Core) -> String {
     let chosen = session_i_last_ran_in(&core.one_off_blocks_oldest_first());
     page(
         "New block",
+        Section::Queue,
         &composer_card(core.changes_so_far(), &core.session_defs(), chosen, "/new"),
     )
 }
@@ -25,6 +26,7 @@ pub fn home(core: &Core, session: Option<&str>) -> String {
     let list = list(core, session, None);
     page(
         "Blocks",
+        Section::Queue,
         &format!(
             r#"<div hx-ext="sse" sse-connect="/events?since={version}{filter}">{STALE}{list}</div>"#
         ),
@@ -44,6 +46,7 @@ pub async fn detail(core: &Core, block: &Block, session: Option<&str>, version: 
     blocks_page(
         block.name.as_deref().unwrap_or("Block"),
         "",
+        Section::Queue,
         &format!(
             r#"<div class="layout" hx-ext="sse" sse-connect="/events?since={version}&amp;id={id}{filter}">{STALE}<aside>{list}</aside><main><p><a href="/{back}">← Blocks</a></p>{status}{body}</main></div>"#,
             id = block.id

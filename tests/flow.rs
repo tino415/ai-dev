@@ -1296,7 +1296,7 @@ fn buttons_explain_empty_and_invalid_folders() {
     let h = harness();
     assert_eq!(
         ai_dev::buttons::render(&h.core).unwrap(),
-        "No buttons yet. Put a file in sessions/&lt;session&gt;/ or in a group folder inside it."
+        "<div class=\"empty\"><span class=\"big\">No buttons yet.</span><span class=\"mono\">Put a file in sessions/&lt;session&gt;/ or in a group folder inside it.</span></div>"
     );
     let sessions = h.dir.path().join("sessions");
     std::fs::create_dir_all(sessions.join("k8s/tools")).unwrap();
@@ -1350,7 +1350,9 @@ fn buttons_show_a_heading_per_session_and_a_subheading_per_group_in_name_order()
         ])
     );
     let page = ai_dev::buttons::render(&h.core).unwrap();
-    assert!(page.contains("<h2>sh</h2><h3>release</h3>"));
+    assert!(page.contains(
+        "<h2 class=\"sec name\">sh <span class=\"n\">4 buttons</span></h2><div><h3 class=\"grp\">release</h3>"
+    ));
     assert!(page.contains("action=\"/buttons/sh/system/ship/run\""));
 }
 
@@ -1377,9 +1379,9 @@ fn scripts_beside_the_session_files_are_buttons_without_a_group() {
             .all(|b| b.group.is_empty() && b.error.is_none())
     );
     let page = ai_dev::buttons::render(&h.core).unwrap();
-    assert!(!page.contains("<h3>"));
+    assert!(!page.contains("<h3"));
     assert!(page.contains(
-        "<h2>dev</h2><div class=\"rows\"><article class=\"r\" id=\"button-dev~script-01\""
+        "<h2 class=\"sec name\">dev <span class=\"n\">17 buttons</span></h2><div class=\"rows\"><article class=\"r btn-row\" id=\"button-dev~script-01\""
     ));
     assert!(page.contains("action=\"/buttons/dev/script-17/run\""));
     for metadata in ["type", "start", "setup"] {
@@ -1451,7 +1453,7 @@ fn direct_buttons_come_before_the_groups_and_follow_the_same_file_rules() {
     std::fs::write(sessions.join("k8s/pods"), "kubectl get pods").unwrap();
     let page = ai_dev::buttons::render(&h.core).unwrap();
     assert!(page.contains(
-        "<h2>k8s</h2><p class=err>sessions/k8s/type says “zsh”, not bash, iex, psql or mysql</p>"
+        "<h2 class=\"sec name\">k8s</h2><p class=err>sessions/k8s/type says “zsh”, not bash, iex, psql or mysql</p>"
     ));
     assert!(ai_dev::buttons::find(&h.core, "k8s", "", "pods").is_err());
 }
