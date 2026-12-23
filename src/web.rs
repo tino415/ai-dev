@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::rejection::FormRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, RawQuery, Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -618,7 +617,7 @@ fn session_row(listed: &ListedSession) -> String {
 }
 
 fn startable_session_row(listed: &ListedSession, def: &SessionDef) -> String {
-    let toggle = toggle_form(&def.name, listed.running, ReturnTo::List);
+    let toggle = toggle_form(&def.name, listed.running);
     let actions = if listed.running {
         format!("{toggle}{}", terminal_button(&def.name))
     } else {
@@ -657,7 +656,7 @@ fn gone_session_row(listed: &ListedSession) -> String {
         &format!("<span class=\"info\">{}</span>", folder_gone(&listed.name)),
         &format!(
             "<span class=\"acts\">{}{}</span>",
-            toggle_form(&listed.name, true, ReturnTo::List),
+            toggle_form(&listed.name, true),
             terminal_button(&listed.name)
         ),
     )
@@ -698,14 +697,10 @@ fn session_href(name: &str) -> String {
     format!("/sessions/{}", path_segment(name))
 }
 
-fn toggle_form(name: &str, running: bool, return_to: ReturnTo) -> String {
+fn toggle_form(name: &str, running: bool) -> String {
     let (toggle, working) = toggle_label(running);
-    let return_to_list = match return_to {
-        ReturnTo::List => "<input type=\"hidden\" name=\"return_to\" value=\"list\">",
-        ReturnTo::SessionPage => "",
-    };
     format!(
-        "<form method=\"post\" action=\"{href}/{toggle}\">{return_to_list}<button data-working=\"{working}\">{toggle}</button></form>",
+        "<form method=\"post\" action=\"{href}/{toggle}\"><button data-working=\"{working}\">{toggle}</button></form>",
         href = session_href(name),
     )
 }
@@ -776,7 +771,7 @@ fn startable_session_detail(
         policy = esc(&policy_text(&listed.settings)),
         attach = attach_line(core, &def.name, running),
         folder_line = folder_line(folder),
-        toggle = toggle_form(&def.name, running, ReturnTo::SessionPage),
+        toggle = toggle_form(&def.name, running),
         settings = settings_form(&def.name, running, fields),
         copy = path_segment(&def.name),
         delete = delete_box(folder, running),
@@ -791,7 +786,7 @@ fn session_that_cannot_start_detail(
 ) -> String {
     let running = listed.running;
     let stop = if running {
-        toggle_form(&folder.name, true, ReturnTo::SessionPage)
+        toggle_form(&folder.name, true)
     } else {
         String::new()
     };
@@ -816,7 +811,7 @@ fn gone_session_detail(core: &Core, listed: &ListedSession) -> String {
         n = esc(&listed.name),
         gone = folder_gone(&listed.name),
         attach = attach_line(core, &listed.name, true),
-        stop = toggle_form(&listed.name, true, ReturnTo::SessionPage),
+        stop = toggle_form(&listed.name, true),
     )
 }
 
@@ -1070,52 +1065,22 @@ async fn create_session(State(app): State<App>, Form(form): Form<NewSessionForm>
     Ok(Redirect::to(&created))
 }
 
-#[derive(Deserialize, Default, Clone, Copy)]
-#[serde(rename_all = "kebab-case")]
-enum ReturnTo {
-    List,
-    #[default]
-    SessionPage,
-}
-
-#[derive(Deserialize)]
-struct Toggled {
-    #[serde(default)]
-    return_to: ReturnTo,
-}
-
-fn return_to(toggled: Result<Form<Toggled>, FormRejection>) -> ReturnTo {
-    toggled
-        .map(|Form(toggled)| toggled.return_to)
-        .unwrap_or_default()
-}
-
-async fn start_session(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    toggled: Result<Form<Toggled>, FormRejection>,
-) -> Done {
+async fn start_session(State(app): State<App>, Path(name): Path<String>) -> Done {
     let core = Arc::clone(&app.core);
     let started = name.clone();
     even_if_the_browser_leaves(async move { core.start_session(&started).await })
         .await
         .map_err(bad)?;
-    Ok(Redirect::to(&match return_to(toggled) {
-        ReturnTo::List => "/sessions".into(),
-        ReturnTo::SessionPage => session_href(&name),
-    }))
+    Ok(Redirect::to(&session_href(&name)))
 }
 
-async fn stop_session(
-    State(app): State<App>,
-    Path(name): Path<String>,
-    toggled: Result<Form<Toggled>, FormRejection>,
-) -> Done {
+async fn stop_session(State(app): State<App>, Path(name): Path<String>) -> Done {
     app.core.stop_session(&name).await;
     let still_listed = listed_session(&app.core, &name).await.is_some();
-    Ok(Redirect::to(&match return_to(toggled) {
-        ReturnTo::SessionPage if still_listed => session_href(&name),
-        _ => "/sessions".into(),
+    Ok(Redirect::to(&if still_listed {
+        session_href(&name)
+    } else {
+        "/sessions".into()
     }))
 }
 

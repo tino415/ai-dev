@@ -40,8 +40,8 @@ A saved session is the folder `$AI_DEV_HOME/sessions/<name>/`, read again each t
 - `setup` holds one setup command per line, typed after the start command
 
 The Sessions page lists them under their count and a `+ New session` link, with nothing to edit: a row shows the
-state, the name, the type, the run and read policies and one action, start, or stop and `Terminal ↗`. Start and
-stop pressed there return to the list. With no session it says so and links to New session.
+state, the name, the type, the run and read policies and one action, start, or stop and `Terminal ↗`.
+With no session it says so and links to New session.
 
 The name opens the session's page, `/sessions/<name>`: its state and policies, the `tmux attach` line and
 `Terminal ↗` while it runs, its folder and buttons, start or stop, the settings with Save, copy and, set apart,

@@ -1699,14 +1699,14 @@ async fn the_sessions_list_counts_its_sessions_and_each_row_holds_state_name_typ
         "<div class=\"sess\"><div class=\"srow short\"><span class=\"st s-draft\">stopped</span>\
 <span class=\"nm\"><a href=\"/sessions/prod-db\">prod-db</a></span><span class=\"kind\">psql</span>\
 <span class=\"info\">ask to run · ask to read</span><span class=\"acts\">\
-<form method=\"post\" action=\"/sessions/prod-db/start\"><input type=\"hidden\" name=\"return_to\" value=\"list\">\
+<form method=\"post\" action=\"/sessions/prod-db/start\">\
 <button data-working=\"Starting…\">start</button></form></span></div></div>"
     ));
     assert!(list.contains(
         "<div class=\"sess run\"><div class=\"srow short\"><span class=\"st s-done\">running</span>\
 <span class=\"nm\"><a href=\"/sessions/sh\">sh</a></span><span class=\"kind\">bash</span>\
 <span class=\"info\">ask to run · ask to read</span><span class=\"acts\">\
-<form method=\"post\" action=\"/sessions/sh/stop\"><input type=\"hidden\" name=\"return_to\" value=\"list\">\
+<form method=\"post\" action=\"/sessions/sh/stop\">\
 <button data-working=\"Stopping…\">stop</button></form>\
 <a class=\"btn\" href=\"/sessions/sh/terminal\" target=\"_blank\" rel=\"noopener\">Terminal ↗</a></span></div></div>"
     ));
@@ -1960,14 +1960,13 @@ async fn a_settings_refusal_other_than_block_seconds_answers_its_reason_for_the_
 }
 
 #[tokio::test]
-async fn start_and_stop_return_to_the_sessions_page_or_to_the_list_they_were_pressed_on() {
+async fn start_and_stop_return_to_the_sessions_page() {
     let s = server_with_a_running_shell().await;
     let location = |response: reqwest::Response| {
         assert_eq!(response.status(), 303);
         response.headers()["location"].to_str().unwrap().to_string()
     };
 
-    let from_list = [("return_to", "list")];
     assert_eq!(
         location(s.post_form("/sessions/sh/stop", &[]).await),
         "/sessions/sh"
@@ -1975,14 +1974,6 @@ async fn start_and_stop_return_to_the_sessions_page_or_to_the_list_they_were_pre
     assert_eq!(
         location(s.post_form("/sessions/sh/start", &[]).await),
         "/sessions/sh"
-    );
-    assert_eq!(
-        location(s.post_form("/sessions/sh/stop", &from_list).await),
-        "/sessions"
-    );
-    assert_eq!(
-        location(s.post_form("/sessions/sh/start", &from_list).await),
-        "/sessions"
     );
 }
 
