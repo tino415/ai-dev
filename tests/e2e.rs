@@ -484,7 +484,7 @@ impl Agent {
 }
 
 async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.submit("#new form[action=\"/sessions\"]", &[("name", name)])
         .await;
     ui.click(&format!("form[action=\"/sessions/{name}/start\"] button"))
@@ -528,7 +528,7 @@ async fn create_session_with_commands(
     name: &str,
     commands: &Commands<'_>,
 ) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.fill("#new [name=name]", name).await;
     ui.fill("#new [name=preset]", commands.preset).await;
     ui.fill("#new [name=start_command]", commands.start).await;
@@ -572,7 +572,7 @@ async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start()
     let start = format!("cd {}", dir.display());
     let form = settings_form("sh");
     assert_eq!(
-        ui.text(&format!("{form} .commands .policy")).await,
+        ui.text(&format!("{form} .fmsg")).await,
         "start and setup apply on the next start"
     );
 
@@ -586,7 +586,7 @@ async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start()
     let _: bool = ui.eval("window.neverReloaded = true").await;
     ui.click(&format!("{form} button")).await;
     wait_for_the_page_to_reload(&ui, "the settings saved").await;
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/sessions/sh")).await;
 
     assert_eq!(
         saved_commands(&ui, "sh").await,
@@ -618,14 +618,13 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
     };
     create_session_with_commands(&ui, &server, "sh", &commands).await;
 
-    ui.click("form[method=get]:has(input[value=sh]) button")
-        .await;
+    ui.click("a[href=\"/new-session?copy=sh\"]").await;
     ui.wait_until("the copy opened", "location.search === '?copy=sh'")
         .await;
 
     let at: String = ui.eval("location.pathname + location.search").await;
-    assert_eq!(at, "/sessions?copy=sh");
-    assert_eq!(ui.text("#new .policy").await, "copy of sh");
+    assert_eq!(at, "/new-session?copy=sh");
+    assert_eq!(ui.text("#new .copy-of").await, "copy of sh");
     assert_eq!(ui.value("#new [name=name]").await, "");
     let focused: String = ui.eval("document.activeElement.name ?? ''").await;
     assert_eq!(focused, "name");
@@ -636,20 +635,18 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
     ui.type_into("#new [name=name]", "sh2").await;
     ui.click("#new button").await;
     ui.wait_until(
-        "sh2 is listed",
+        "the page of sh2 opened",
         &format!("document.querySelector('{}')", settings_form("sh2")),
     )
     .await;
 
+    let at: String = ui.eval("location.pathname").await;
+    assert_eq!(at, "/sessions/sh2");
     assert_eq!(
         saved_commands(&ui, "sh2").await,
         (commands.start.to_string(), commands.setup.to_string())
     );
-    assert_eq!(
-        ui.text(".session:has(form[action=\"/sessions/sh2/settings\"]) .kind")
-            .await,
-        "psql"
-    );
+    assert_eq!(ui.text(".shead .kind").await, "psql");
 }
 
 #[tokio::test]
@@ -670,7 +667,7 @@ async fn a_settings_post_without_start_and_setup_keeps_both() {
         "run_policy=auto&read_policy=auto&idle_minutes=30",
     )
     .await;
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/sessions/sh")).await;
 
     assert_eq!(
         ui.value(&format!("{} [name=run_policy]", settings_form("sh")))
@@ -2154,7 +2151,7 @@ async fn screenshots_of_finder() {
 }
 
 async fn open_stopped_button(ui: &Ui, server: &Server) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.submit("#new form[action=\"/sessions\"]", &[("name", "sh")])
         .await;
     ui.wait_until(

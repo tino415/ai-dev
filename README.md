@@ -6,7 +6,7 @@ you approve the run in the web UI, and you decide whether the agent may read the
 Sessions are tmux sessions on a private tmux server (`tmux -L ai-dev`), so you can attach from a terminal.
 A block ends at a unique marker the tool types after your code; the typed marker never contains
 itself, so the terminal echo cannot end a block early. A block that shows no marker within its session's
-block seconds (120 by default, set on the Sessions page) fails; with block seconds empty it runs until its
+block seconds (120 by default, set on the session's page) fails; with block seconds empty it runs until its
 marker, an Interrupt, or the end of its session.
 
 ## Run
@@ -39,14 +39,26 @@ A saved session is the folder `$AI_DEV_HOME/sessions/<name>/`, read again each t
 - `start` holds the start command; missing or empty, the session runs your login shell
 - `setup` holds one setup command per line, typed after the start command
 
-Create on the Sessions page writes the three files, Save writes `start` and `setup` when their text changed, and
-Delete removes the folder with its buttons. Make `sessions/` a link into a Git checkout to keep sessions there; a
-folder added by Git shows up on the next page load. A change to the files reaches a running session at its next
-start. A folder with no `type`, another word in it, a name outside a-z, 0-9, `-` and `_`, or a file ai-dev cannot
-read is listed with its reason and can only be deleted.
+The Sessions page lists them under their count and a `+ New session` link, with nothing to edit: a row shows the
+state, the name, the type, the run and read policies and one action, start, or stop and `Terminal ↗`. Start and
+stop pressed there return to the list. With no session it says so and links to New session.
+
+The name opens the session's page, `/sessions/<name>`: its state and policies, the `tmux attach` line and
+`Terminal ↗` while it runs, its folder and buttons, start or stop, the settings with Save, copy and, set apart,
+delete. Save writes `start` and `setup` when their text changed and delete removes the folder with its buttons.
+Save, start and stop return to the session's page and delete to the list. A block seconds value that is not a
+whole number above 0 is not saved: the page comes back with what you typed and the rule under the field.
+
+New session, `/new-session`, holds the form; Create writes the three files and opens the new session's page. Copy
+opens it filled in with the session's type, start and setup, so only the name is left to type.
+
+Make `sessions/` a link into a Git checkout to keep sessions there; a folder added by Git shows up on the next page
+load. A change to the files reaches a running session at its next start. A folder with no `type`, another word in
+it, a name outside a-z, 0-9, `-` and `_`, or a file ai-dev cannot read is listed with its reason and no action, and
+its page offers only delete.
 
 Run and read policies, idle minutes, block seconds and the profile are never in the folder: ai-dev keeps them in
-`state.json` by session name. A new folder asks to run and to read until you change it on the Sessions page, so a
+`state.json` by session name. A new folder asks to run and to read until you change it on the session's page, so a
 merged folder never runs blocks on its own. At start ai-dev drops the settings of a name with no folder.
 
 ## Agents
