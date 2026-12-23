@@ -393,7 +393,7 @@
   });
 
   const groupKey = (group) => `ai-dev.group.${group.dataset.group}`;
-  const phone = window.matchMedia('(max-width: 800px)');
+  const phone = window.matchMedia('(max-width: 799px)');
 
   function storedGroupFold(group) {
     try { return localStorage.getItem(groupKey(group)); } catch { return null; }
