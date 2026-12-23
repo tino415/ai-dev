@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use ai_dev::auth::Auth;
 use ai_dev::core::Core;
 use ai_dev::model::*;
+use ai_dev::question::Question;
 use ai_dev::tmux::strip_terminal_escapes;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -347,4 +348,51 @@ async fn keys_typed_on_the_page_go_into_the_running_block_and_mark_it() {
     let done = wait_for_the_block_to_end(&server.core, &block.id).await;
     assert!(done.typed_into);
     assert!(done.output.unwrap().contains("got yes"));
+}
+
+async fn page_of(server: &Server, path: &str) -> String {
+    reqwest::Client::new()
+        .get(format!("http://{}{path}", server.address))
+        .header("cookie", &server.cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap()
+}
+
+async fn wait_for_the_block_to_run(core: &Core, id: &str) {
+    let deadline = Instant::now() + WAIT;
+    while core.block(id).unwrap().state != BlockState::Running {
+        assert!(Instant::now() < deadline, "block {id} never ran");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_page_of_a_running_block_says_while_a_question_waits_in_its_session() {
+    const QUESTION_LINE: &str = "<div class=\"why question\">A program in this session asks a question: open the terminal to answer.</div>";
+    let server = server_with_a_running_shell().await;
+    let block = server.core.add_my_block("sh", "sleep 30", "", "").unwrap();
+    server.core.approve_run(&block.id, None, None).unwrap();
+    wait_for_the_block_to_run(&server.core, &block.id).await;
+    let path = format!("/b/{}", block.id);
+    assert!(!page_of(&server, &path).await.contains(QUESTION_LINE));
+
+    let asked = tokio::spawn({
+        let core = Arc::clone(&server.core);
+        async move {
+            core.ask("sh", Question::yes_or_no("Go on?", false).unwrap())
+                .await
+        }
+    });
+    while !server.core.a_question_waits_in("sh") {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(page_of(&server, &path).await.contains(QUESTION_LINE));
+    asked.abort();
+    let _ = asked.await;
+    assert!(!page_of(&server, &path).await.contains(QUESTION_LINE));
 }

@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::model::*;
+use crate::question::{ANOTHER_QUESTION_WAITS, PageReply, Question, Reply};
 use crate::sessions::{self, Folder};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
@@ -40,7 +41,7 @@ pub const COPY_TOO_LARGE: &str = "text over 1 MB is not copied";
 const NO_ANSWER: &str = "no answer from the terminal page within 30 seconds";
 const ANOTHER_READ_WAITS: &str = "another clipboard read is waiting for its answer";
 
-pub enum ClipboardRequest {
+pub enum PageRequest {
     Write {
         id: u64,
         text: String,
@@ -51,6 +52,13 @@ pub enum ClipboardRequest {
         answer: oneshot::Sender<ClipboardAnswer>,
     },
     Cancel {
+        id: u64,
+    },
+    Ask {
+        id: u64,
+        question: Question,
+    },
+    Withdraw {
         id: u64,
     },
 }
@@ -85,7 +93,7 @@ impl ClipboardAnswer {
 
 pub struct TerminalPage {
     pub id: u64,
-    pub requests: mpsc::UnboundedReceiver<ClipboardRequest>,
+    pub requests: mpsc::UnboundedReceiver<PageRequest>,
 }
 
 struct OpenPage {
@@ -93,17 +101,44 @@ struct OpenPage {
     opened: Instant,
     last_typed: Option<Instant>,
     sized_at: Option<Instant>,
-    requests: mpsc::UnboundedSender<ClipboardRequest>,
+    requests: mpsc::UnboundedSender<PageRequest>,
 }
 
 #[derive(Default)]
 struct TerminalPages {
     open: HashMap<u64, OpenPage>,
     sessions_reading: HashSet<String>,
+    questions: HashMap<String, WaitingQuestion>,
+}
+
+impl TerminalPages {
+    fn tell_the_pages_of(&self, session: &str, request: impl Fn() -> PageRequest) {
+        for page in self.open.values().filter(|page| page.session == session) {
+            let _ = page.requests.send(request());
+        }
+    }
+}
+
+struct WaitingQuestion {
+    id: u64,
+    question: Question,
+    answer: Option<oneshot::Sender<Result<Reply>>>,
+}
+
+struct AskedQuestion<'a> {
+    core: &'a Core,
+    session: String,
+    id: u64,
+}
+
+impl Drop for AskedQuestion<'_> {
+    fn drop(&mut self) {
+        self.core.withdraw_question(&self.session, self.id);
+    }
 }
 
 struct AskedPage {
-    page: mpsc::UnboundedSender<ClipboardRequest>,
+    page: mpsc::UnboundedSender<PageRequest>,
     id: u64,
     answered: bool,
 }
@@ -111,7 +146,7 @@ struct AskedPage {
 impl Drop for AskedPage {
     fn drop(&mut self) {
         if !self.answered {
-            let _ = self.page.send(ClipboardRequest::Cancel { id: self.id });
+            let _ = self.page.send(PageRequest::Cancel { id: self.id });
         }
     }
 }
@@ -180,7 +215,7 @@ pub struct Core {
     changes_sent: AtomicU64,
     terminal_pages: Mutex<TerminalPages>,
     terminal_page_sized: tokio::sync::Notify,
-    clipboard_ids: AtomicU64,
+    page_request_ids: AtomicU64,
 }
 
 struct Marker {
@@ -271,7 +306,7 @@ impl Core {
             changes_sent: AtomicU64::new(0),
             terminal_pages: Mutex::new(TerminalPages::default()),
             terminal_page_sized: tokio::sync::Notify::new(),
-            clipboard_ids: AtomicU64::new(0),
+            page_request_ids: AtomicU64::new(0),
         };
         Ok(Arc::new(core))
     }
@@ -1837,10 +1872,10 @@ mod tests {
             Err("no answer from the terminal page within 30 seconds".into())
         );
         assert_eq!(asked_at.elapsed(), Duration::from_secs(30));
-        let Ok(ClipboardRequest::Read { id: asked, .. }) = page.requests.try_recv() else {
+        let Ok(PageRequest::Read { id: asked, .. }) = page.requests.try_recv() else {
             panic!("the page was not asked to read");
         };
-        let Ok(ClipboardRequest::Cancel { id: cancelled }) = page.requests.try_recv() else {
+        let Ok(PageRequest::Cancel { id: cancelled }) = page.requests.try_recv() else {
             panic!("the page was not told to stop asking");
         };
         assert_eq!(asked, cancelled);
@@ -1855,7 +1890,7 @@ mod tests {
             let core = Arc::clone(&core);
             async move { core.read_clipboard("emacs").await }
         });
-        let Some(ClipboardRequest::Read { answer, .. }) = page.requests.recv().await else {
+        let Some(PageRequest::Read { answer, .. }) = page.requests.recv().await else {
             panic!("the page was not asked to read");
         };
 
@@ -1878,14 +1913,14 @@ mod tests {
             let core = Arc::clone(&core);
             async move { core.read_clipboard("emacs").await }
         });
-        let Some(ClipboardRequest::Read { id: asked, .. }) = page.requests.recv().await else {
+        let Some(PageRequest::Read { id: asked, .. }) = page.requests.recv().await else {
             panic!("the page was not asked to read");
         };
 
         given_up.abort();
         let _ = given_up.await;
 
-        let Some(ClipboardRequest::Cancel { id: cancelled }) = page.requests.recv().await else {
+        let Some(PageRequest::Cancel { id: cancelled }) = page.requests.recv().await else {
             panic!("the page was not told to stop asking");
         };
         assert_eq!(asked, cancelled);
@@ -1893,7 +1928,7 @@ mod tests {
             let core = Arc::clone(&core);
             async move { core.read_clipboard("emacs").await }
         });
-        let Some(ClipboardRequest::Read { answer, .. }) = page.requests.recv().await else {
+        let Some(PageRequest::Read { answer, .. }) = page.requests.recv().await else {
             panic!("the next read was refused");
         };
         answer.send(ClipboardAnswer::Text("next".into())).unwrap();
@@ -1913,7 +1948,7 @@ mod tests {
             async move { core.write_clipboard("emacs", "text".into()).await }
         });
 
-        let Some(ClipboardRequest::Write { answer, .. }) = typed_in.requests.recv().await else {
+        let Some(PageRequest::Write { answer, .. }) = typed_in.requests.recv().await else {
             panic!("the page typed in was not asked to write");
         };
         answer.send(ClipboardAnswer::Written).unwrap();
@@ -1934,6 +1969,127 @@ mod tests {
         assert_eq!(copy, Err("text over 1 MB is not copied".into()));
         assert!(page.requests.try_recv().is_err());
     }
+
+    fn core_with_a_session(dir: &tempfile::TempDir) -> Arc<Core> {
+        let core = core_in(dir);
+        core.save_session(Session::from_preset("sh", Preset::Bash, "bash --norc", &[]))
+            .unwrap();
+        core
+    }
+
+    fn deploy() -> Question {
+        Question::yes_or_no("Deploy 1.4.0 to production?", false).unwrap()
+    }
+
+    async fn asked_on(page: &mut TerminalPage) -> (u64, Question) {
+        match page.requests.recv().await {
+            Some(PageRequest::Ask { id, question }) => (id, question),
+            _ => panic!("the page was not asked"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_question_while_one_waits_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_a_session(&dir);
+        let mut page = core.open_terminal_page("sh");
+        let first = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.ask("sh", deploy()).await }
+        });
+        let (id, _) = asked_on(&mut page).await;
+
+        let second = core.ask("sh", deploy()).await;
+
+        assert_eq!(
+            second,
+            Err("another question is waiting for its answer".into())
+        );
+        core.answer_question("sh", id, PageReply::Yes);
+        assert_eq!(first.await.unwrap(), Ok(Reply::Yes));
+    }
+
+    #[tokio::test]
+    async fn a_question_asked_with_no_page_open_goes_to_the_next_page_that_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_a_session(&dir);
+        let asked = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.ask("sh", deploy()).await }
+        });
+        while !core.a_question_waits_in("sh") {
+            tokio::task::yield_now().await;
+        }
+
+        let mut page = core.open_terminal_page("sh");
+        let (id, question) = asked_on(&mut page).await;
+        core.answer_question("sh", id, PageReply::No);
+
+        assert_eq!(question, deploy());
+        assert_eq!(asked.await.unwrap(), Ok(Reply::No));
+        assert!(matches!(
+            page.requests.recv().await,
+            Some(PageRequest::Withdraw { id: withdrawn }) if withdrawn == id
+        ));
+        assert!(!core.a_question_waits_in("sh"));
+    }
+
+    #[tokio::test]
+    async fn a_question_whose_command_went_away_leaves_every_page_and_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_a_session(&dir);
+        let mut pages = [core.open_terminal_page("sh"), core.open_terminal_page("sh")];
+        let asked = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.ask("sh", deploy()).await }
+        });
+        let (id, _) = asked_on(&mut pages[0]).await;
+        asked_on(&mut pages[1]).await;
+
+        asked.abort();
+        let _ = asked.await;
+
+        for page in &mut pages {
+            assert!(matches!(
+                page.requests.recv().await,
+                Some(PageRequest::Withdraw { id: withdrawn }) if withdrawn == id
+            ));
+        }
+        assert!(!core.a_question_waits_in("sh"));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_does_not_fit_the_question_leaves_it_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_with_a_session(&dir);
+        let mut page = core.open_terminal_page("sh");
+        let question = Question::yes_or_no("Drop the staging database?", true).unwrap();
+        let asked = tokio::spawn({
+            let core = Arc::clone(&core);
+            async move { core.ask("sh", question).await }
+        });
+        let (id, _) = asked_on(&mut page).await;
+
+        core.answer_question("sh", id, PageReply::Yes);
+        core.answer_question("other", id, PageReply::No);
+        core.answer_question("sh", id + 1, PageReply::No);
+        tokio::task::yield_now().await;
+        assert!(!asked.is_finished());
+
+        core.answer_yes_after_the_passkey_check("sh", id);
+        assert_eq!(asked.await.unwrap(), Ok(Reply::Yes));
+    }
+
+    #[tokio::test]
+    async fn a_question_in_an_unknown_session_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = core_in(&dir);
+
+        assert_eq!(
+            core.ask("nowhere", deploy()).await,
+            Err("unknown session".into())
+        );
+    }
 }
 
 impl Core {
@@ -1942,7 +2098,7 @@ impl Core {
             return Err(COPY_TOO_LARGE.into());
         }
         let answer = self
-            .ask_the_page_typed_in_last(session, |id, answer| ClipboardRequest::Write {
+            .ask_the_page_typed_in_last(session, |id, answer| PageRequest::Write {
                 id,
                 text,
                 answer,
@@ -1957,7 +2113,7 @@ impl Core {
     pub async fn read_clipboard(&self, session: &str) -> Result<String> {
         let _waiting = self.the_only_read_waiting_in(session)?;
         let answer = self
-            .ask_the_page_typed_in_last(session, |id, answer| ClipboardRequest::Read { id, answer })
+            .ask_the_page_typed_in_last(session, |id, answer| PageRequest::Read { id, answer })
             .await?;
         match answer {
             ClipboardAnswer::Text(text) => Ok(text),
@@ -1966,9 +2122,16 @@ impl Core {
     }
 
     pub fn open_terminal_page(&self, session: &str) -> TerminalPage {
-        let id = self.clipboard_ids.fetch_add(1, Ordering::SeqCst);
+        let id = self.page_request_ids.fetch_add(1, Ordering::SeqCst);
         let (sender, requests) = mpsc::unbounded_channel();
-        self.pages().open.insert(
+        let mut pages = self.pages();
+        if let Some(waiting) = pages.questions.get(session) {
+            let _ = sender.send(PageRequest::Ask {
+                id: waiting.id,
+                question: waiting.question.clone(),
+            });
+        }
+        pages.open.insert(
             id,
             OpenPage {
                 session: session.to_string(),
@@ -1994,11 +2157,11 @@ impl Core {
     async fn ask_the_page_typed_in_last(
         &self,
         session: &str,
-        request: impl FnOnce(u64, oneshot::Sender<ClipboardAnswer>) -> ClipboardRequest,
+        request: impl FnOnce(u64, oneshot::Sender<ClipboardAnswer>) -> PageRequest,
     ) -> Result<ClipboardAnswer> {
         let no_page = || format!("no terminal page is open on session {session}");
         let page = self.page_typed_in_last(session).ok_or_else(no_page)?;
-        let id = self.clipboard_ids.fetch_add(1, Ordering::SeqCst);
+        let id = self.page_request_ids.fetch_add(1, Ordering::SeqCst);
         let (answer, answered) = oneshot::channel();
         page.send(request(id, answer)).map_err(|_| no_page())?;
         let mut asked = AskedPage {
@@ -2016,7 +2179,7 @@ impl Core {
         }
     }
 
-    fn page_typed_in_last(&self, session: &str) -> Option<mpsc::UnboundedSender<ClipboardRequest>> {
+    fn page_typed_in_last(&self, session: &str) -> Option<mpsc::UnboundedSender<PageRequest>> {
         self.pages()
             .open
             .values()
@@ -2037,6 +2200,115 @@ impl Core {
 
     fn pages(&self) -> MutexGuard<'_, TerminalPages> {
         self.terminal_pages.lock().expect("terminal pages")
+    }
+}
+
+impl Core {
+    pub async fn ask(&self, session: &str, question: Question) -> Result<Reply> {
+        if self.session(session).is_none() {
+            return Err(UNKNOWN_SESSION.into());
+        }
+        let (asked, answered) = self.wait_for_an_answer_in(session, question)?;
+        let reply = answered
+            .await
+            .unwrap_or_else(|_| Err("ai-dev took the question away".into()));
+        drop(asked);
+        reply
+    }
+
+    pub fn answer_question(&self, session: &str, id: u64, reply: PageReply) {
+        self.settle_question(session, id, |question| question.settled_by(reply));
+    }
+
+    pub fn answer_yes_after_the_passkey_check(&self, session: &str, id: u64) {
+        self.settle_question(session, id, Question::settled_by_a_passed_passkey_check);
+    }
+
+    pub fn question_waits_for_the_passkey(&self, session: &str, id: u64) -> bool {
+        self.pages()
+            .questions
+            .get(session)
+            .is_some_and(|waiting| waiting.id == id && waiting.question.needs_the_passkey())
+    }
+
+    pub fn a_question_waits_in(&self, session: &str) -> bool {
+        self.pages().questions.contains_key(session)
+    }
+
+    fn wait_for_an_answer_in(
+        &self,
+        session: &str,
+        question: Question,
+    ) -> Result<(AskedQuestion<'_>, oneshot::Receiver<Result<Reply>>)> {
+        let id = self.page_request_ids.fetch_add(1, Ordering::SeqCst);
+        let (answer, answered) = oneshot::channel();
+        {
+            let mut pages = self.pages();
+            if pages.questions.contains_key(session) {
+                return Err(ANOTHER_QUESTION_WAITS.into());
+            }
+            pages.tell_the_pages_of(session, || PageRequest::Ask {
+                id,
+                question: question.clone(),
+            });
+            pages.questions.insert(
+                session.to_string(),
+                WaitingQuestion {
+                    id,
+                    question,
+                    answer: Some(answer),
+                },
+            );
+        }
+        self.notify_the_block_running_in(session);
+        let asked = AskedQuestion {
+            core: self,
+            session: session.to_string(),
+            id,
+        };
+        Ok((asked, answered))
+    }
+
+    fn settle_question(
+        &self,
+        session: &str,
+        id: u64,
+        settles: impl FnOnce(&Question) -> Option<Result<Reply>>,
+    ) {
+        let mut pages = self.pages();
+        let Some(waiting) = pages
+            .questions
+            .get_mut(session)
+            .filter(|waiting| waiting.id == id)
+        else {
+            return;
+        };
+        if let Some(reply) = settles(&waiting.question)
+            && let Some(answer) = waiting.answer.take()
+        {
+            let _ = answer.send(reply);
+        }
+    }
+
+    fn withdraw_question(&self, session: &str, id: u64) {
+        {
+            let mut pages = self.pages();
+            if pages.questions.get(session).is_none_or(|w| w.id != id) {
+                return;
+            }
+            pages.questions.remove(session);
+            pages.tell_the_pages_of(session, || PageRequest::Withdraw { id });
+        }
+        self.notify_the_block_running_in(session);
+    }
+
+    fn notify_the_block_running_in(&self, session: &str) {
+        if let Some(block) = self.running_block_in(session) {
+            self.notify(Change::Block {
+                home: block.home,
+                id: block.id,
+            });
+        }
     }
 }
 

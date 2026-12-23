@@ -26,6 +26,8 @@ const STYLE: &str = r#"
 .clipboard-asks { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; }
 .clipboard-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; border-top: 1px solid var(--line); }
 .clipboard-ask span { flex: 1 1 180px; }
+.clipboard-ask span b { display: block; color: var(--ink); font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
+.clipboard-ask .picks { display: flex; gap: 8px; flex-wrap: wrap; flex-basis: 100%; }
 .ended-note { display: grid; gap: 12px; justify-items: center; padding: 24px 12px; text-align: center; color: var(--muted); }
 [hidden] { display: none !important; }
 "#;
@@ -38,7 +40,14 @@ const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
 <div class=\"clipboard-ask\" id=\"clipboard-ask\" hidden>\
 <span>A program in this session asks to read this device's clipboard.</span>\
 <button type=\"button\" class=\"no\" id=\"clipboard-deny\">Deny</button>\
-<button type=\"button\" class=\"ok\" id=\"clipboard-allow\">Allow once</button></div></div>";
+<button type=\"button\" class=\"ok\" id=\"clipboard-allow\">Allow once</button></div>\
+<div class=\"clipboard-ask\" id=\"question\" hidden>\
+<span>A program in this session asks:<b id=\"question-text\"></b></span>\
+<button type=\"button\" class=\"no\" id=\"question-no\">No</button>\
+<button type=\"button\" class=\"no\" id=\"question-dismiss\">Dismiss</button>\
+<button type=\"button\" class=\"ok\" id=\"question-yes\">Yes</button>\
+<button type=\"button\" class=\"ok\" id=\"question-passkey\">Confirm with passkey</button>\
+<div class=\"picks\" id=\"question-picks\"></div></div></div>";
 
 const KEYS: [(&str, &str); 14] = [
     ("esc", "Esc"),
@@ -102,7 +111,7 @@ pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) 
 <div class=\"ended-note\" id=\"disconnected\" hidden>The connection dropped.\
 <button type=\"button\" class=\"primary\" id=\"reconnect\">Reconnect</button></div></div><div class=\"over\" id=\"ended\" hidden></div>\
 <script src=\"/static/xterm-6.0.0.js\"></script><script src=\"/static/addon-fit-0.11.0.js\"></script>\
-<script src=\"/static/terminal.js\"></script>"
+<script src=\"/static/passkey.js\"></script><script src=\"/static/terminal.js\"></script>"
         ),
     )
 }

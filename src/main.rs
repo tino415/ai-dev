@@ -3,26 +3,69 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_dev::auth::Auth;
-use ai_dev::clipboard;
 use ai_dev::core::Core;
+use ai_dev::page_asks;
+use ai_dev::question::{Question, Reply};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7471";
 const DEFAULT_TMUX_SOCKET: &str = "ai-dev";
+const USAGE: &str = "usage: ai-dev serve | enroll | copy | paste \
+| confirm [--passkey] TEXT | choose TEXT CHOICE...";
+const ANSWERED_NO: i32 = 1;
+const COULD_NOT_ASK: i32 = 2;
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
-    let result = match std::env::args().nth(1).as_deref() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
         Some("serve") => serve().await,
         Some("enroll") => print_enroll_code(),
         Some("copy") => copy_stdin().map_err(|error| format!("ai-dev copy: {error}")),
         Some("paste") => print_the_clipboard().map_err(|error| format!("ai-dev paste: {error}")),
-        _ => Err("usage: ai-dev serve | enroll | copy | paste".to_string()),
+        Some("confirm") => exit_with_the_answer("ai-dev confirm", confirm(&args[1..])),
+        Some("choose") => exit_with_the_answer("ai-dev choose", choose(&args[1..])),
+        _ => Err(USAGE.to_string()),
     };
     if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+fn exit_with_the_answer(command: &str, answer: Result<Reply, String>) -> ! {
+    match answer {
+        Ok(Reply::Yes) => std::process::exit(0),
+        Ok(Reply::Picked(pick)) => {
+            println!("{pick}");
+            std::process::exit(0)
+        }
+        Ok(Reply::No | Reply::Dismissed) => std::process::exit(ANSWERED_NO),
+        Err(error) => {
+            eprintln!("{command}: {error}");
+            std::process::exit(COULD_NOT_ASK)
+        }
+    }
+}
+
+fn confirm(args: &[String]) -> Result<Reply, String> {
+    let (passkey, text) = match args {
+        [flag, text] if flag == "--passkey" => (true, text),
+        [text] => (false, text),
+        _ => return Err(USAGE.to_string()),
+    };
+    ask_the_page(&Question::yes_or_no(text, passkey)?)
+}
+
+fn choose(args: &[String]) -> Result<Reply, String> {
+    let [text, choices @ ..] = args else {
+        return Err(USAGE.to_string());
+    };
+    ask_the_page(&Question::pick(text, choices)?)
+}
+
+fn ask_the_page(question: &Question) -> Result<Reply, String> {
+    page_asks::ask_the_page(&data_dir(), &session_of_this_terminal()?, question)
 }
 
 fn data_dir() -> PathBuf {
@@ -56,11 +99,11 @@ fn copy_stdin() -> Result<(), String> {
         .read_to_end(&mut text)
         .map_err(|e| e.to_string())?;
     let text = String::from_utf8(text).map_err(|_| "stdin is not UTF-8 text".to_string())?;
-    clipboard::copy(&data_dir(), &session, text)
+    page_asks::copy(&data_dir(), &session, text)
 }
 
 fn print_the_clipboard() -> Result<(), String> {
-    let text = clipboard::paste(&data_dir(), &session_of_this_terminal()?)?;
+    let text = page_asks::paste(&data_dir(), &session_of_this_terminal()?)?;
     let mut stdout = std::io::stdout();
     stdout
         .write_all(text.as_bytes())
@@ -113,9 +156,9 @@ async fn serve() -> Result<(), String> {
         }
     });
 
-    let clipboard_requests = clipboard::listen(&clipboard::socket_path(&dir))?;
-    tokio::spawn(clipboard::answer_each_request(
-        clipboard_requests,
+    let page_requests = page_asks::listen(&page_asks::socket_path(&dir))?;
+    tokio::spawn(page_asks::answer_each_request(
+        page_requests,
         std::sync::Arc::clone(&core),
     ));
 
