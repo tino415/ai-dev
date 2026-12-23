@@ -867,7 +867,7 @@ impl Core {
             let mut state = self.state();
             block_mut(&mut state, id)?.clone()
         };
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         self.start_session(&block.session).await?;
@@ -930,7 +930,7 @@ impl Core {
         release_when_done: bool,
     ) -> Result<()> {
         let block = block_mut(&mut state, id)?;
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         if release_when_done && !block.proposed_by_agent() {
@@ -961,7 +961,7 @@ impl Core {
                 None => Ok(()),
             };
         }
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         let home = block.home.clone();
@@ -1277,13 +1277,6 @@ impl Core {
             return;
         };
         let home = block.home.clone();
-        if !block.has_the_text_of(ran) {
-            block.state = BlockState::Saved;
-            block.output = None;
-            block.release_when_done = false;
-            drop(state);
-            return self.notify_block(&home, id);
-        }
         match result {
             Ok(output) => {
                 block.output = Some(output);

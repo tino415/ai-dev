@@ -121,7 +121,7 @@ pub fn state_badge(block: &Block) -> (&'static str, String) {
         BlockState::Pending if block.rerun_ask.is_some() => {
             ("s-proposed", "asks to run again".to_string())
         }
-        BlockState::Pending | BlockState::Saved => ("s-proposed", "proposed".to_string()),
+        BlockState::Pending => ("s-proposed", "proposed".to_string()),
         BlockState::Rejected => ("s-draft", "rejected".to_string()),
         BlockState::Queued | BlockState::Running
             if block.release_when_done && !block.typed_into =>
@@ -156,7 +156,7 @@ fn code_and_actions(
     reads_wait_for_a_click: bool,
     language: Option<Language>,
 ) -> String {
-    if matches!(block.state, BlockState::Pending | BlockState::Saved) {
+    if block.state == BlockState::Pending {
         let rows = block.code.lines().count().clamp(2, 20);
         let (run_class, note) = if block.proposed_by_agent() {
             (
@@ -387,7 +387,7 @@ fn how_the_agent_reads(block: &Block) -> String {
 
 fn what_the_agent_reads(block: &Block) -> String {
     match (block.state, block.read, &block.output) {
-        (BlockState::Pending | BlockState::Saved, _, _) => "waiting for you to run it".to_string(),
+        (BlockState::Pending, _, _) => "waiting for you to run it".to_string(),
         (BlockState::Rejected, _, _) if block.note.is_some() => {
             "rejected, with your note".to_string()
         }

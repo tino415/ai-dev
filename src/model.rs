@@ -116,8 +116,8 @@ impl Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BlockState {
+    #[serde(alias = "saved")]
     Pending,
-    Saved,
     Queued,
     Running,
     Finished,
@@ -249,24 +249,6 @@ impl Block {
     pub fn is_one_off(&self) -> bool {
         self.home == Home::OneOff
     }
-
-    pub fn has_the_text_of(&self, other: &Block) -> bool {
-        (
-            &self.code,
-            &self.session,
-            &self.name,
-            &self.description,
-            &self.why,
-            &self.author,
-        ) == (
-            &other.code,
-            &other.session,
-            &other.name,
-            &other.description,
-            &other.why,
-            &other.author,
-        )
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -308,4 +290,15 @@ pub fn secret_token() -> String {
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_block_stored_as_saved_loads_as_pending() {
+        let state: BlockState = serde_json::from_str("\"saved\"").unwrap();
+        assert_eq!(state, BlockState::Pending);
+    }
 }
