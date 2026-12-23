@@ -315,6 +315,10 @@ impl Ui {
         self.screenshot_at(server, screen, 1280, 900).await;
     }
 
+    async fn screenshot_on_a_phone(&self, server: &Server, screen: &str) {
+        self.screenshot_at(server, screen, 390, 844).await;
+    }
+
     async fn screenshot_at(&self, server: &Server, screen: &str, width: i64, height: i64) {
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("screenshots");
         std::fs::create_dir_all(&folder).unwrap();
@@ -698,9 +702,22 @@ async fn screenshots_of_sessions() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (server, ui) = signed_in().await;
     create_bash_session(&ui, &server, "sh").await;
+    create_prod_iex_session(&ui, &server).await;
+    a_session_that_cannot_start(&server, "k8s");
+    ui.open(&server.url("/sessions")).await;
+    ui.screenshot(&server, "sessions").await;
+
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    ui.click("a[href=\"/new-session?copy=prod-iex\"]").await;
+    ui.wait_until("the copy opened", "location.search === '?copy=prod-iex'")
+        .await;
+    ui.screenshot(&server, "new-session-copy").await;
+}
+
+async fn create_prod_iex_session(ui: &Ui, server: &Server) {
     create_session_with_commands(
-        &ui,
-        &server,
+        ui,
+        server,
         "prod-iex",
         &Commands {
             preset: "iex",
@@ -709,18 +726,74 @@ async fn screenshots_of_sessions() {
         },
     )
     .await;
+}
 
-    let k8s = server.dir.path().join("sessions/k8s");
-    std::fs::create_dir_all(&k8s).unwrap();
-    std::fs::write(k8s.join("type"), "zsh\n").unwrap();
-    ui.open(&server.url("/sessions")).await;
-    ui.screenshot(&server, "sessions").await;
+fn a_session_that_cannot_start(server: &Server, name: &str) {
+    let folder = server.dir.path().join("sessions").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "zsh\n").unwrap();
+}
 
-    ui.click("form[method=get]:has(input[value=prod-iex]) button")
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_prod_iex_session(&ui, &server).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    ui.screenshot_on_a_phone(&server, "session-page").await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page_running() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/sh")).await;
+    ui.screenshot_on_a_phone(&server, "session-page-running")
         .await;
-    ui.wait_until("the copy opened", "location.search === '?copy=prod-iex'")
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page_refused() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_prod_iex_session(&ui, &server).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    let form = settings_form("prod-iex");
+    ui.fill(&format!("{form} [name=block_seconds]"), "abc")
         .await;
-    ui.screenshot(&server, "sessions-copy").await;
+    ui.click(&format!("{form} button")).await;
+    ui.wait_until(
+        "the refused field",
+        "document.querySelector('#block_seconds_refused')",
+    )
+    .await;
+    ui.screenshot_on_a_phone(&server, "session-page-refused")
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_new_session() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/new-session")).await;
+    ui.screenshot_on_a_phone(&server, "new-session").await;
 }
 
 #[tokio::test]
@@ -1982,9 +2055,28 @@ async fn screenshots_of_blocks_and_detail() {
     .await;
     ui.screenshot(&server, "block-released").await;
     ui.open(&server.url("/")).await;
-    ui.screenshot(&server, "blocks").await;
-    ui.open(&server.url("/new")).await;
-    ui.screenshot(&server, "new").await;
+    ui.screenshot(&server, "queue").await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_menu_more() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/")).await;
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until(
+        "the More sheet opened",
+        "!document.querySelector('.scrim').hidden",
+    )
+    .await;
+    ui.screenshot_on_a_phone(&server, "menu-more").await;
 }
 
 async fn blocks_and_a_button_to_find(ui: &Ui, server: &Server, agent: &Agent) -> String {
