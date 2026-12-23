@@ -22,7 +22,7 @@ const STYLE: &str = r#"
 .keys{display:flex;flex-wrap:wrap;gap:var(--s1);padding:var(--s1);border-top:1px solid var(--line2);background:var(--panel)}
 .keys button{flex:1 0 12%;padding:0}
 .keys button.on{background:var(--agent);border-color:var(--agent);color:var(--onfill)}
-.terminal-page[data-state="connecting"] .keys button{opacity:.45;cursor:not-allowed}
+.terminal-page[data-state="connecting"] .keys button{opacity:.45;pointer-events:none}
 .ended-note{display:grid;gap:var(--s3);justify-items:center;padding:var(--s4) var(--s3);text-align:center;color:var(--muted);font:13px var(--mono);border-top:1px solid var(--line2);background:var(--panel)}
 .over .block,.over .panel{max-width:560px;margin:0 auto}
 .over .panel .actions{padding:var(--s1) 0 0}
