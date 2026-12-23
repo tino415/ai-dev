@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const HUMAN: &str = "human";
 
@@ -49,16 +49,13 @@ impl Preset {
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 30 * 60;
 pub const DEFAULT_BLOCK_TIMEOUT_SECS: u64 = 120;
 
-fn default_block_timeout() -> Option<u64> {
-    Some(DEFAULT_BLOCK_TIMEOUT_SECS)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionDef {
     pub name: String,
     pub preset: Preset,
     pub start_command: String,
     pub setup_commands: Vec<String>,
+    pub block_timeout_secs: Option<u64>,
 }
 
 impl SessionDef {
@@ -77,8 +74,19 @@ pub struct SessionSettings {
     pub run_policy: Policy,
     pub read_policy: Policy,
     pub idle_timeout_secs: u64,
-    #[serde(default = "default_block_timeout")]
-    pub block_timeout_secs: Option<u64>,
+    #[serde(
+        default,
+        rename = "block_timeout_secs",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_even_when_null"
+    )]
+    pub block_timeout_kept_in_the_state_file: Option<Option<u64>>,
+}
+
+fn present_even_when_null<'de, D: Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<Option<u64>>, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 impl Default for SessionSettings {
@@ -88,7 +96,7 @@ impl Default for SessionSettings {
             run_policy: Policy::Ask,
             read_policy: Policy::Ask,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
-            block_timeout_secs: default_block_timeout(),
+            block_timeout_kept_in_the_state_file: None,
         }
     }
 }
@@ -107,6 +115,7 @@ impl Session {
                 preset,
                 start_command: start_command.to_string(),
                 setup_commands: setup.to_vec(),
+                block_timeout_secs: Some(DEFAULT_BLOCK_TIMEOUT_SECS),
             },
             settings: SessionSettings::default(),
         }

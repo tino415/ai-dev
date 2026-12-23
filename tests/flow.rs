@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,7 +37,7 @@ async fn bash_session_with_block_limit(
     block_timeout_secs: Option<u64>,
 ) {
     let mut def = Session::from_preset(name, Preset::Bash, "bash --norc", &[]);
-    def.settings.block_timeout_secs = block_timeout_secs;
+    def.def.block_timeout_secs = block_timeout_secs;
     core.save_session(def).unwrap();
     core.start_session(name).await.unwrap();
 }
@@ -1673,5 +1674,108 @@ async fn queued_button_has_no_controls_and_offers_restart_if_the_session_stops()
         ai_dev::buttons::render(&h.core)
             .unwrap()
             .contains("Start sh and run")
+    );
+}
+
+fn session_folder(home: &Path, name: &str) -> PathBuf {
+    let folder = home.join("sessions").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "bash\n").unwrap();
+    folder
+}
+
+#[test]
+fn a_session_folder_holds_its_block_seconds_read_on_each_use() {
+    let h = harness();
+    let folder = session_folder(h.dir.path(), "sh");
+    let limit = || h.core.session("sh").unwrap().def.block_timeout_secs;
+
+    assert_eq!(limit(), Some(120));
+    std::fs::write(folder.join("block_seconds"), "none\n").unwrap();
+    assert_eq!(limit(), None);
+    std::fs::write(folder.join("block_seconds"), "600").unwrap();
+    assert_eq!(limit(), Some(600));
+    assert!(ai_dev::buttons::list(&h.core).unwrap().is_empty());
+}
+
+#[test]
+fn a_block_seconds_file_that_is_no_limit_ai_dev_knows_keeps_the_session_from_starting() {
+    let h = harness();
+    let folder = session_folder(h.dir.path(), "sh");
+    for word in ["", "0", "-5", "soon"] {
+        std::fs::write(folder.join("block_seconds"), word).unwrap();
+        assert_eq!(
+            h.core.startable_session("sh").err().unwrap(),
+            format!(
+                "session sh cannot start: sessions/sh/block_seconds says “{word}”, not a whole number above 0 or none"
+            )
+        );
+    }
+}
+
+#[test]
+fn saving_block_seconds_writes_its_file_only_when_it_changed() {
+    let h = harness();
+    let folder = session_folder(h.dir.path(), "sh");
+    let file = folder.join("block_seconds");
+    let save = |limit| {
+        let mut session = h.core.session("sh").unwrap();
+        session.def.block_timeout_secs = limit;
+        h.core.save_session(session).unwrap();
+    };
+
+    save(Some(120));
+    assert!(!file.exists());
+    save(None);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "none\n");
+    save(Some(120));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "120\n");
+}
+
+#[test]
+fn block_seconds_of_an_old_state_file_move_into_the_folder_that_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let kept = |block_seconds: &str| {
+        format!(
+            r#"{{"profile":null,"run_policy":"auto","read_policy":"ask","idle_timeout_secs":60{block_seconds}}}"#
+        )
+    };
+    let state = dir.path().join("state.json");
+    std::fs::write(
+        &state,
+        format!(
+            r#"{{"settings":{{"no-limit":{},"longer":{},"default":{},"unset":{},"has-file":{}}},"passkeys":[]}}"#,
+            kept(r#","block_timeout_secs":null"#),
+            kept(r#","block_timeout_secs":600"#),
+            kept(r#","block_timeout_secs":120"#),
+            kept(""),
+            kept(r#","block_timeout_secs":600"#),
+        ),
+    )
+    .unwrap();
+    for name in ["no-limit", "longer", "default", "unset", "has-file"] {
+        session_folder(dir.path(), name);
+    }
+    let file = |name: &str| dir.path().join("sessions").join(name).join("block_seconds");
+    std::fs::write(file("has-file"), "none\n").unwrap();
+
+    let core = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
+
+    let limit = |name| core.session(name).unwrap().def.block_timeout_secs;
+    assert_eq!(limit("no-limit"), None);
+    assert_eq!(limit("longer"), Some(600));
+    assert_eq!(limit("default"), Some(120));
+    assert_eq!(limit("unset"), Some(120));
+    assert_eq!(limit("has-file"), None);
+    assert!(!file("default").exists());
+    assert!(!file("unset").exists());
+    assert_eq!(
+        core.session("no-limit").unwrap().settings.run_policy,
+        Policy::Auto
+    );
+    assert!(
+        !std::fs::read_to_string(&state)
+            .unwrap()
+            .contains("block_timeout_secs")
     );
 }

@@ -30,7 +30,7 @@ async fn harness_with(session: impl FnOnce(&Path) -> Session) -> Harness {
     let core = Core::open(dir.path(), "http://localhost:7471", &socket).unwrap();
     let mut def = session(dir.path());
     def.settings.profile = Some("nb".into());
-    def.settings.block_timeout_secs = Some(20);
+    def.def.block_timeout_secs = Some(20);
     core.save_session(def).unwrap();
     core.start_session("sh").await.unwrap();
     Harness { dir, core, socket }

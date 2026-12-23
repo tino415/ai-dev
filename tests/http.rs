@@ -1992,3 +1992,57 @@ async fn stop_on_the_page_of_a_session_whose_folder_is_gone_returns_to_the_list(
     assert_eq!(stopped.headers()["location"], "/sessions");
     assert_eq!(s.get_page("/sessions/sh").await.status(), 404);
 }
+
+#[tokio::test]
+async fn block_seconds_saved_as_no_limit_stays_when_the_folder_goes_missing_for_a_moment() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+    s.post_form(
+        "/sessions/prod-db/settings",
+        &[
+            ("run_policy", "ask"),
+            ("read_policy", "ask"),
+            ("idle_minutes", "30"),
+            ("block_seconds", ""),
+        ],
+    )
+    .await;
+    let folder = s.core.dir().join("sessions/prod-db");
+    let elsewhere = s.core.dir().join("prod-db-during-a-pull");
+
+    std::fs::rename(&folder, &elsewhere).unwrap();
+    s.core.reap_idle_sessions().await;
+    std::fs::rename(&elsewhere, &folder).unwrap();
+
+    let page = s
+        .blocks_page(&s.signed_in_cookie(), "/sessions/prod-db")
+        .await;
+    assert!(page.contains(
+        "<input id=\"block_seconds\" name=\"block_seconds\" value=\"\" placeholder=\"none\">"
+    ));
+}
+
+#[tokio::test]
+async fn block_seconds_that_cannot_move_into_the_folder_wait_in_the_state_file_through_a_save() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+    let home = s.core.dir();
+    let folder = home.join("sessions/prod-db");
+    let in_the_way = folder.join(".block_seconds.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let state = home.join("state.json");
+    let mut old: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+    old["settings"]["prod-db"]["block_timeout_secs"] = serde_json::Value::Null;
+    std::fs::write(&state, old.to_string()).unwrap();
+    let reopen = || Core::open(home, s.core.origin(), "unused").unwrap();
+
+    let blocked = reopen();
+    assert!(!folder.join("block_seconds").exists());
+    let session = blocked.session("prod-db").unwrap();
+    blocked.save_session(session).unwrap();
+    std::fs::remove_dir(&in_the_way).unwrap();
+
+    let limit = reopen().session("prod-db").unwrap().def.block_timeout_secs;
+    assert_eq!(limit, None);
+}

@@ -33,7 +33,7 @@ use crate::core::{
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, Section, esc, page, sign_in_page};
 use crate::model::*;
 use crate::question::{Asks, PageReply, Question};
-use crate::sessions::{Contents, Folder, setup_lines};
+use crate::sessions::{Contents, Folder, setup_lines, whole_seconds_above_zero};
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
 
@@ -896,7 +896,7 @@ impl SettingsFields {
             run_policy: settings.run_policy,
             read_policy: settings.read_policy,
             idle_minutes: (settings.idle_timeout_secs / 60).to_string(),
-            block_seconds: settings
+            block_seconds: def
                 .block_timeout_secs
                 .map(|secs| secs.to_string())
                 .unwrap_or_default(),
@@ -1113,13 +1113,13 @@ async fn update_session(
         .core
         .session(&name)
         .ok_or_else(|| bad("unknown session".into()))?;
-    let block_timeout_secs = match form.block_seconds.as_deref().map(parse_block_seconds) {
-        None => settings.block_timeout_secs,
-        Some(Ok(block_timeout_secs)) => block_timeout_secs,
+    match form.block_seconds.as_deref().map(parse_block_seconds) {
+        None => {}
+        Some(Ok(block_timeout_secs)) => def.block_timeout_secs = block_timeout_secs,
         Some(Err(RefusedBlockSeconds)) => {
             return refused_block_seconds_page(&app.core, &name, &def, &form).await;
         }
-    };
+    }
     if let Some(start_command) = form.start_command
         && start_command != def.start_command.replace('\n', "")
     {
@@ -1132,8 +1132,8 @@ async fn update_session(
         run_policy: parse_policy(&form.run_policy),
         read_policy: parse_policy(&form.read_policy),
         idle_timeout_secs: form.idle_minutes.max(1) * 60,
-        block_timeout_secs,
         profile: form.profile.filter(|p| !p.is_empty()),
+        ..settings
     };
     app.core
         .save_session(Session { def, settings })
@@ -1167,10 +1167,9 @@ struct RefusedBlockSeconds;
 fn parse_block_seconds(text: &str) -> Result<Option<u64>, RefusedBlockSeconds> {
     match text.trim() {
         "" => Ok(None),
-        seconds => match seconds.parse::<u64>() {
-            Ok(seconds) if seconds > 0 => Ok(Some(seconds)),
-            _ => Err(RefusedBlockSeconds),
-        },
+        seconds => whole_seconds_above_zero(seconds)
+            .map(Some)
+            .ok_or(RefusedBlockSeconds),
     }
 }
 
