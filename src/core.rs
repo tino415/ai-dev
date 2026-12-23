@@ -600,7 +600,7 @@ impl Core {
                 .entry(name.clone())
                 .or_insert(now);
             let idle_timeout = Duration::from_secs(self.settings_of(&name).idle_timeout_secs);
-            if self.tmux.has_attached_client(&name).await {
+            if self.tmux.has_attached_client(&name).await || self.a_question_waits_in(&name) {
                 self.touch(&name);
             } else if now.duration_since(last) >= idle_timeout {
                 self.stop_session(&name).await;

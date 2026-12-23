@@ -51,7 +51,7 @@ fn exit_with_the_answer(command: &str, answer: Result<Reply, String>) -> ! {
 fn confirm(args: &[String]) -> Result<Reply, String> {
     let (passkey, text) = match args {
         [flag, text] if flag == "--passkey" => (true, text),
-        [text] => (false, text),
+        [text] if !text.starts_with("--") => (false, text),
         _ => return Err(USAGE.to_string()),
     };
     ask_the_page(&Question::yes_or_no(text, passkey)?)

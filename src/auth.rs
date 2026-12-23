@@ -18,10 +18,6 @@ const PASSKEY_USER: Uuid = Uuid::from_u128(0x6f77_6e65_72);
 enum Challenge {
     Register(PasskeyRegistration),
     Login(PasskeyAuthentication),
-    Answer {
-        question: u64,
-        state: PasskeyAuthentication,
-    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -37,6 +33,7 @@ pub struct Auth {
     secure_cookie: bool,
     sessions: Mutex<HashSet<String>>,
     challenges: Mutex<HashMap<String, Challenge>>,
+    answer_checks: Mutex<HashMap<u64, (String, PasskeyAuthentication)>>,
 }
 
 impl Auth {
@@ -58,6 +55,7 @@ impl Auth {
             secure_cookie: origin_url.scheme() == "https",
             sessions: Mutex::new(HashSet::new()),
             challenges: Mutex::new(HashMap::new()),
+            answer_checks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -204,10 +202,13 @@ impl Auth {
             .webauthn
             .start_passkey_authentication(passkeys)
             .map_err(|e| e.to_string())?;
-        Ok((
-            self.remember(Challenge::Answer { question, state }),
-            options,
-        ))
+        let challenge_id = secret_token();
+        let mut checks = self.answer_checks.lock().expect("answer checks");
+        if checks.len() >= MAX_OPEN_CHALLENGES {
+            checks.clear();
+        }
+        checks.insert(question, (challenge_id.clone(), state));
+        Ok((challenge_id, options))
     }
 
     pub fn finish_answer_check(
@@ -216,18 +217,14 @@ impl Auth {
         challenge_id: &str,
         credential: &PublicKeyCredential,
     ) -> Result<AuthenticationResult> {
-        let mut challenges = self.challenges.lock().expect("challenges");
-        let Some(Challenge::Answer {
-            question: checked,
-            state,
-        }) = challenges.remove(challenge_id)
-        else {
+        let checked = self
+            .answer_checks
+            .lock()
+            .expect("answer checks")
+            .remove(&question);
+        let Some((_, state)) = checked.filter(|(started, _)| started == challenge_id) else {
             return Err("unknown passkey check".into());
         };
-        drop(challenges);
-        if checked != question {
-            return Err("the passkey check was for another question".into());
-        }
         self.webauthn
             .finish_passkey_authentication(credential, &state)
             .map_err(|e| e.to_string())

@@ -95,7 +95,13 @@ fn check_text(text: &str) -> Result<()> {
 
 fn is_one_line_of_at_most(text: &str, characters: usize) -> bool {
     let count = text.chars().count();
-    (1..=characters).contains(&count) && !text.chars().any(char::is_control)
+    (1..=characters).contains(&count)
+        && !text.trim().is_empty()
+        && !text.chars().any(breaks_or_controls_a_line)
+}
+
+fn breaks_or_controls_a_line(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
 }
 
 #[cfg(test)]
@@ -114,6 +120,8 @@ mod tests {
         assert_eq!(Question::yes_or_no(&"a".repeat(201), false), refused);
         assert_eq!(Question::yes_or_no("", false), refused);
         assert_eq!(Question::yes_or_no("deploy?\nnow", false), refused);
+        assert_eq!(Question::yes_or_no("deploy?\u{2028}now", false), refused);
+        assert_eq!(Question::yes_or_no("   ", false), refused);
     }
 
     #[test]
@@ -136,6 +144,10 @@ mod tests {
         );
         assert_eq!(
             Question::pick("Where?", &choices(&["test", ""])),
+            Err("a choice is one line of 1 to 40 characters".into())
+        );
+        assert_eq!(
+            Question::pick("Where?", &choices(&[" ", "  "])),
             Err("a choice is one line of 1 to 40 characters".into())
         );
     }

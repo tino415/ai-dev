@@ -3005,6 +3005,22 @@ async fn a_question_outside_its_limits_ends_with_2_before_any_bar_shows() {
 }
 
 #[tokio::test]
+async fn ai_dev_confirm_with_passkey_and_no_text_asks_nothing() {
+    let server = Server::start();
+
+    let asked = ai_dev_asks(&server, "sh", &["confirm", "--passkey"])
+        .await
+        .unwrap();
+
+    assert_eq!(asked.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&asked),
+        "ai-dev confirm: usage: ai-dev serve | enroll | copy | paste \
+         | confirm [--passkey] TEXT | choose TEXT CHOICE...\n"
+    );
+}
+
+#[tokio::test]
 async fn ai_dev_confirm_outside_a_session_ends_with_2() {
     let mut confirm = tokio::process::Command::new(env!("CARGO_BIN_EXE_ai-dev"));
     let confirm = confirm
@@ -3135,6 +3151,35 @@ async fn screenshots_of_terminal_choose() {
         &["choose", "Deploy where?", "test", "staging", "production"],
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_block_question() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let id = Agent::of(&server)
+        .propose("migrate", "sleep 60", "The release needs the new columns.")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    let asked = ai_dev_asks(&server, "sh", &["confirm", "Run the migration?"]);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+
+    open_detail(&ui, &server, &id).await;
+    ui.wait_until(
+        "the block says a question waits",
+        "!!document.querySelector('.block .why.question')",
+    )
+    .await;
+    ui.screenshot(&server, "block-question").await;
+
+    asked.abort();
 }
 
 async fn run_sign_release_into_its_prompt(ui: &Ui, server: &Server) {
