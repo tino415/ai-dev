@@ -18,6 +18,7 @@
   let endTheKeyboardsWord = () => {};
   let askingToRead = null;
   let waitingCopy = null;
+  let question = null;
   const writing = new Set();
 
   function show(state, text) {
@@ -244,6 +245,57 @@
     }
   }
 
+  function answerQuestion(message) {
+    if (!message.withdrawn) return showTheQuestion(message);
+    if (question?.id === message.id) stopAskingTheQuestion();
+  }
+
+  function showTheQuestion(asked) {
+    question = asked;
+    const pick = Array.isArray(asked.choices);
+    byId('question-text').textContent = asked.text;
+    byId('question-no').hidden = pick;
+    byId('question-dismiss').hidden = !pick;
+    byId('question-yes').hidden = pick || asked.passkey;
+    byId('question-passkey').hidden = pick || !asked.passkey;
+    byId('question-passkey').disabled = false;
+    byId('question-picks').hidden = !pick;
+    byId('question-picks').replaceChildren(...(asked.choices ?? []).map(choiceButton));
+    byId('question').hidden = false;
+  }
+
+  function choiceButton(choice) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = choice;
+    button.dataset.pick = choice;
+    return button;
+  }
+
+  function stopAskingTheQuestion() {
+    question = null;
+    byId('question').hidden = true;
+  }
+
+  function replyToTheQuestion(reply) {
+    const id = question?.id;
+    if (id === undefined) return;
+    stopAskingTheQuestion();
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ question: { id, ...reply } }));
+    }
+  }
+
+  function checkThePasskeyToSayYes(button) {
+    const id = question?.id;
+    if (id === undefined) return;
+    button.disabled = true;
+    const check = `${sessionPath()}/questions/${id}/passkey`;
+    checkPasskey(`${check}/start`, `${check}/finish`).catch(() => {
+      if (question?.id === id) replyToTheQuestion({ answer: 'passkey-failed' });
+    });
+  }
+
   function refusal(error) {
     return error?.message || String(error);
   }
@@ -268,6 +320,7 @@
       if ('running_block' in message) showRunningBlock(message.running_block, message.running_line);
       if (message.ended && message.ended === root.dataset.block) showThePopupOnceTheBlockEnded();
       if (message.clipboard) answerClipboard(message.clipboard);
+      if (message.question) answerQuestion(message.question);
       if (message.session === 'stopped') {
         stopped = true;
         sessionStopped();
@@ -277,6 +330,7 @@
       socket = null;
       stopAskingToRead();
       stopAskingToCopy();
+      stopAskingTheQuestion();
       writing.clear();
       if (stopped || root.dataset.state === 'closed') return;
       if (!opened && await sessionIsStopped()) sessionStopped();
@@ -362,6 +416,15 @@
     const id = askingToRead;
     stopAskingToRead();
     if (id !== null) replyToClipboard(id, { error: 'denied' });
+  });
+
+  byId('question-no').addEventListener('click', () => replyToTheQuestion({ answer: 'no' }));
+  byId('question-yes').addEventListener('click', () => replyToTheQuestion({ answer: 'yes' }));
+  byId('question-dismiss').addEventListener('click', () => replyToTheQuestion({ answer: 'dismissed' }));
+  byId('question-passkey').addEventListener('click', event => checkThePasskeyToSayYes(event.target));
+  byId('question-picks').addEventListener('click', event => {
+    const pick = event.target.closest('[data-pick]')?.dataset.pick;
+    if (pick !== undefined) replyToTheQuestion({ pick });
   });
 
   byId('close').addEventListener('click', () => {

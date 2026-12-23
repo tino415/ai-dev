@@ -116,7 +116,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
         body = code_and_actions(block, reads_wait_for_a_click, language),
         output = output_view(block),
         hold_read = hold_read_button(block, reads_wait_for_a_click),
-        running = running_actions(block),
+        running = running_actions(core, block),
     )
 }
 
@@ -318,12 +318,19 @@ fn hold_read_button(block: &Block, reads_wait_for_a_click: bool) -> String {
     )
 }
 
-fn running_actions(block: &Block) -> String {
+pub const A_QUESTION_WAITS: &str =
+    "A program in this session asks a question: open the terminal to answer.";
+
+fn running_actions(core: &Core, block: &Block) -> String {
     if block.state != BlockState::Running {
         return String::new();
     }
+    let question = match core.a_question_waits_in(&block.session) {
+        true => format!("<div class=\"why question\">{A_QUESTION_WAITS}</div>"),
+        false => String::new(),
+    };
     format!(
-        "<div class=\"actions decide\">{open}<button class=\"no\" hx-post=\"/b/{id}/interrupt\" data-working=\"Interrupting…\">Interrupt</button></div>",
+        "{question}<div class=\"actions decide\">{open}<button class=\"no\" hx-post=\"/b/{id}/interrupt\" data-working=\"Interrupting…\">Interrupt</button></div>",
         open = open_terminal_form(&block.session, &block.id, &format!("/b/{}", block.id)),
         id = block.id,
     )

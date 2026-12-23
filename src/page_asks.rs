@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::core::{COPY_TOO_LARGE, Core, LARGEST_COPY, Result, create_private_dir};
+use crate::question::{Asks, Question, Reply};
 
 const LARGEST_REQUEST: u64 = 8 * LARGEST_COPY as u64;
 const PAUSE_AFTER_A_FAILED_ACCEPT: Duration = Duration::from_millis(100);
@@ -20,10 +21,16 @@ struct Request {
     copy: Option<String>,
     #[serde(default)]
     paste: bool,
+    confirm: Option<String>,
+    #[serde(default)]
+    passkey: bool,
+    choose: Option<String>,
+    #[serde(default)]
+    choices: Vec<String>,
 }
 
 pub fn socket_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("runtime").join("clipboard.sock")
+    data_dir.join("runtime").join("page-asks.sock")
 }
 
 pub fn copy(data_dir: &Path, session: &str, text: String) -> Result<()> {
@@ -39,6 +46,25 @@ pub fn paste(data_dir: &Path, session: &str) -> Result<String> {
         .as_str()
         .map(str::to_string)
         .ok_or_else(|| format!("ai-dev answered without text: {reply}"))
+}
+
+pub fn ask_the_page(data_dir: &Path, session: &str, question: &Question) -> Result<Reply> {
+    let request = match &question.asks {
+        Asks::YesOrNo { passkey } => {
+            json!({ "session": session, "confirm": question.text, "passkey": passkey })
+        }
+        Asks::Pick(choices) => {
+            json!({ "session": session, "choose": question.text, "choices": choices })
+        }
+    };
+    let reply = ask(data_dir, request)?;
+    match (reply["reply"].as_str(), reply["pick"].as_str()) {
+        (Some("yes"), _) => Ok(Reply::Yes),
+        (Some("no"), _) => Ok(Reply::No),
+        (Some("dismissed"), _) => Ok(Reply::Dismissed),
+        (_, Some(pick)) => Ok(Reply::Picked(pick.to_string())),
+        _ => Err(format!("ai-dev answered without a reply: {reply}")),
+    }
 }
 
 fn ask(data_dir: &Path, request: Value) -> Result<Value> {
@@ -121,7 +147,35 @@ async fn reply_to(line: &str, core: &Core) -> Value {
             Ok(text) => json!({ "text": text }),
             Err(error) => json!({ "error": error }),
         },
-        _ => json!({ "error": "the request is neither a copy nor a paste" }),
+        Ok(Request {
+            session,
+            confirm: Some(text),
+            passkey,
+            ..
+        }) => match Question::yes_or_no(&text, passkey) {
+            Ok(question) => reply_of(core.ask(&session, question).await),
+            Err(error) => json!({ "error": error }),
+        },
+        Ok(Request {
+            session,
+            choose: Some(text),
+            choices,
+            ..
+        }) => match Question::pick(&text, &choices) {
+            Ok(question) => reply_of(core.ask(&session, question).await),
+            Err(error) => json!({ "error": error }),
+        },
+        _ => json!({ "error": "the request is neither a copy, a paste nor a question" }),
+    }
+}
+
+fn reply_of(answer: Result<Reply>) -> Value {
+    match answer {
+        Ok(Reply::Yes) => json!({ "reply": "yes" }),
+        Ok(Reply::No) => json!({ "reply": "no" }),
+        Ok(Reply::Dismissed) => json!({ "reply": "dismissed" }),
+        Ok(Reply::Picked(pick)) => json!({ "pick": pick }),
+        Err(error) => json!({ "error": error }),
     }
 }
 
@@ -131,7 +185,7 @@ mod tests {
     use std::os::unix::fs::MetadataExt;
 
     #[tokio::test]
-    async fn the_clipboard_socket_is_readable_by_its_owner_only() {
+    async fn the_socket_is_readable_by_its_owner_only() {
         let dir = tempfile::tempdir().unwrap();
         let path = socket_path(dir.path());
 

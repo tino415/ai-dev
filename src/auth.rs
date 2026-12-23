@@ -33,6 +33,7 @@ pub struct Auth {
     secure_cookie: bool,
     sessions: Mutex<HashSet<String>>,
     challenges: Mutex<HashMap<String, Challenge>>,
+    answer_checks: Mutex<HashMap<u64, (String, PasskeyAuthentication)>>,
 }
 
 impl Auth {
@@ -54,6 +55,7 @@ impl Auth {
             secure_cookie: origin_url.scheme() == "https",
             sessions: Mutex::new(HashSet::new()),
             challenges: Mutex::new(HashMap::new()),
+            answer_checks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -191,6 +193,43 @@ impl Auth {
         Ok((result, self.open_session()))
     }
 
+    pub fn start_answer_check(
+        &self,
+        question: u64,
+        passkeys: &[Passkey],
+    ) -> Result<(String, RequestChallengeResponse)> {
+        let (options, state) = self
+            .webauthn
+            .start_passkey_authentication(passkeys)
+            .map_err(|e| e.to_string())?;
+        let challenge_id = secret_token();
+        let mut checks = self.answer_checks.lock().expect("answer checks");
+        if checks.len() >= MAX_OPEN_CHALLENGES {
+            checks.clear();
+        }
+        checks.insert(question, (challenge_id.clone(), state));
+        Ok((challenge_id, options))
+    }
+
+    pub fn finish_answer_check(
+        &self,
+        question: u64,
+        challenge_id: &str,
+        credential: &PublicKeyCredential,
+    ) -> Result<AuthenticationResult> {
+        let checked = self
+            .answer_checks
+            .lock()
+            .expect("answer checks")
+            .remove(&question);
+        let Some((_, state)) = checked.filter(|(started, _)| started == challenge_id) else {
+            return Err("unknown passkey check".into());
+        };
+        self.webauthn
+            .finish_passkey_authentication(credential, &state)
+            .map_err(|e| e.to_string())
+    }
+
     fn remember(&self, challenge: Challenge) -> String {
         let id = secret_token();
         let mut challenges = self.challenges.lock().expect("challenges");
@@ -231,11 +270,7 @@ fn now_secs() -> u64 {
         .unwrap_or_default()
 }
 
-pub const PASSKEY_SCRIPT: &str = r#"
-const next = new URLSearchParams(location.search).get("next") || "/";
-const returnPath = next.startsWith("/") && !next.includes("//") && !/[\\\x00-\x1f\x7f-\x9f]/.test(next) ? next : "/";
-const enrollLink = document.querySelector('a[href="/enroll"]');
-if (enrollLink) enrollLink.search = new URLSearchParams({next: returnPath});
+pub const PASSKEY_CEREMONY: &str = r#"
 const b64 = {
   toBuf: s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer,
   fromBuf: b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
@@ -245,6 +280,29 @@ async function post(url, body) {
   if (!r.ok) throw new Error(await r.text());
   return r.json();
 }
+async function checkPasskey(start, finish) {
+  const {challenge_id, options} = await post(start, {});
+  const pk = options.publicKey;
+  pk.challenge = b64.toBuf(pk.challenge);
+  (pk.allowCredentials || []).forEach(c => c.id = b64.toBuf(c.id));
+  const cred = await navigator.credentials.get({publicKey: pk});
+  await post(finish, {challenge_id, credential: {
+    id: cred.id, rawId: b64.fromBuf(cred.rawId), type: cred.type, extensions: {},
+    response: {
+      authenticatorData: b64.fromBuf(cred.response.authenticatorData),
+      clientDataJSON: b64.fromBuf(cred.response.clientDataJSON),
+      signature: b64.fromBuf(cred.response.signature),
+      userHandle: cred.response.userHandle ? b64.fromBuf(cred.response.userHandle) : null,
+    },
+  }});
+}
+"#;
+
+pub const PASSKEY_SCRIPT: &str = r#"
+const next = new URLSearchParams(location.search).get("next") || "/";
+const returnPath = next.startsWith("/") && !next.includes("//") && !/[\\\x00-\x1f\x7f-\x9f]/.test(next) ? next : "/";
+const enrollLink = document.querySelector('a[href="/enroll"]');
+if (enrollLink) enrollLink.search = new URLSearchParams({next: returnPath});
 async function enroll(code) {
   const {challenge_id, options} = await post('/auth/register/start', {code});
   const pk = options.publicKey;
@@ -259,20 +317,7 @@ async function enroll(code) {
   location.href = returnPath;
 }
 async function login() {
-  const {challenge_id, options} = await post('/auth/login/start', {});
-  const pk = options.publicKey;
-  pk.challenge = b64.toBuf(pk.challenge);
-  (pk.allowCredentials || []).forEach(c => c.id = b64.toBuf(c.id));
-  const cred = await navigator.credentials.get({publicKey: pk});
-  await post('/auth/login/finish', {challenge_id, credential: {
-    id: cred.id, rawId: b64.fromBuf(cred.rawId), type: cred.type, extensions: {},
-    response: {
-      authenticatorData: b64.fromBuf(cred.response.authenticatorData),
-      clientDataJSON: b64.fromBuf(cred.response.clientDataJSON),
-      signature: b64.fromBuf(cred.response.signature),
-      userHandle: cred.response.userHandle ? b64.fromBuf(cred.response.userHandle) : null,
-    },
-  }});
+  await checkPasskey('/auth/login/start', '/auth/login/finish');
   location.href = returnPath;
 }
 "#;

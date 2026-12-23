@@ -2747,6 +2747,296 @@ async fn a_session_has_its_name_in_ai_dev_session() {
         .await;
 }
 
+const A_QUESTION_SHOWS: &str = "!document.getElementById('question').hidden";
+const NO_QUESTION_SHOWS: &str = "document.getElementById('question').hidden";
+const WHO_ASKS: &str = "document.querySelector('#question span').firstChild.textContent";
+const BUTTONS_OF_THE_QUESTION: &str = "[...document.querySelectorAll('#question button')]\
+     .filter(button => button.offsetParent !== null).map(button => button.textContent)";
+
+fn ai_dev_asks(
+    server: &Server,
+    session: &str,
+    command: &[&str],
+) -> tokio::task::JoinHandle<std::process::Output> {
+    let mut ask = ai_dev_in_session(server, session, command[0]);
+    ask.args(&command[1..]).stdin(Stdio::null());
+    tokio::spawn(async move { ask.output().await.unwrap() })
+}
+
+async fn open_the_terminal(ui: &Ui, server: &Server, session: &str) {
+    ui.open(&server.url(&format!("/sessions/{session}/terminal")))
+        .await;
+    ui.wait_until("the terminal connected", TERMINAL_CONNECTED)
+        .await;
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_ends_with_0_on_yes_and_1_on_no() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let yes = ai_dev_asks(&server, "sh", &["confirm", "Deploy 1.4.0 to production?"]);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    assert_eq!(
+        ui.eval::<String>(WHO_ASKS).await,
+        "A program in this session asks:"
+    );
+    assert_eq!(
+        ui.text("#question-text").await,
+        "Deploy 1.4.0 to production?"
+    );
+    assert_eq!(
+        ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+        ["No", "Yes"]
+    );
+    ui.click("#question-yes").await;
+    let yes = yes.await.unwrap();
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+
+    let no = ai_dev_asks(&server, "sh", &["confirm", "Deploy 1.4.0 to production?"]);
+    ui.wait_until("the page asks again", A_QUESTION_SHOWS).await;
+    ui.click("#question-no").await;
+    let no = no.await.unwrap();
+
+    assert_eq!(yes.status.code(), Some(0), "{}", stderr_of(&yes));
+    assert_eq!(no.status.code(), Some(1), "{}", stderr_of(&no));
+    assert_eq!(stderr_of(&no), "");
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+}
+
+#[tokio::test]
+async fn ai_dev_choose_prints_the_choice_tapped_and_ends_with_1_on_dismiss() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let choose = ["choose", "Deploy where?", "test", "staging", "production"];
+
+    let picked = ai_dev_asks(&server, "sh", &choose);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    assert_eq!(ui.text("#question-text").await, "Deploy where?");
+    assert_eq!(
+        ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+        ["Dismiss", "test", "staging", "production"]
+    );
+    ui.click("#question-picks [data-pick=\"staging\"]").await;
+    let picked = picked.await.unwrap();
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+
+    let dismissed = ai_dev_asks(&server, "sh", &choose);
+    ui.wait_until("the page asks again", A_QUESTION_SHOWS).await;
+    ui.click("#question-dismiss").await;
+    let dismissed = dismissed.await.unwrap();
+
+    assert_eq!(picked.status.code(), Some(0), "{}", stderr_of(&picked));
+    assert_eq!(String::from_utf8_lossy(&picked.stdout), "staging\n");
+    assert_eq!(dismissed.status.code(), Some(1));
+    assert!(dismissed.stdout.is_empty());
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_with_no_page_open_shows_its_bar_on_the_next_terminal_page() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+
+    let confirmed = ai_dev_asks(&server, "sh", &["confirm", "Deploy 1.4.0 to production?"]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!confirmed.is_finished(), "{:?}", confirmed.await);
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    ui.click("#question-yes").await;
+    let confirmed = confirmed.await.unwrap();
+
+    assert_eq!(
+        confirmed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&confirmed)
+    );
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_with_passkey_ends_with_0_once_the_passkey_check_passed() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let confirmed = ai_dev_asks(
+        &server,
+        "sh",
+        &["confirm", "--passkey", "Drop the staging database?"],
+    );
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    assert_eq!(
+        ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+        ["No", "Confirm with passkey"]
+    );
+    ui.click("#question-passkey").await;
+    let confirmed = confirmed.await.unwrap();
+
+    assert_eq!(
+        confirmed.status.code(),
+        Some(0),
+        "{}",
+        stderr_of(&confirmed)
+    );
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_with_passkey_ends_with_2_when_the_browser_refuses_the_check() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let _: bool = ui
+        .eval(
+            "(() => { navigator.credentials.get = async () => { \
+             throw new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'); }; \
+             return true; })()",
+        )
+        .await;
+
+    let confirmed = ai_dev_asks(
+        &server,
+        "sh",
+        &["confirm", "--passkey", "Drop the staging database?"],
+    );
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    ui.click("#question-passkey").await;
+    let confirmed = confirmed.await.unwrap();
+
+    assert_eq!(confirmed.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&confirmed),
+        "ai-dev confirm: the passkey check failed\n"
+    );
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+}
+
+#[tokio::test]
+async fn a_second_question_while_one_waits_ends_with_2_at_once() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let first = ai_dev_asks(&server, "sh", &["confirm", "Deploy 1.4.0 to production?"]);
+    ui.wait_until("the page asks the first question", A_QUESTION_SHOWS)
+        .await;
+
+    let second = ai_dev_asks(
+        &server,
+        "sh",
+        &["choose", "Deploy where?", "test", "staging"],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(second.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&second),
+        "ai-dev choose: another question is waiting for its answer\n"
+    );
+    assert_eq!(
+        ui.text("#question-text").await,
+        "Deploy 1.4.0 to production?"
+    );
+    ui.click("#question-no").await;
+    assert_eq!(first.await.unwrap().status.code(), Some(1));
+}
+
+#[tokio::test]
+async fn stopping_ai_dev_confirm_takes_its_bar_away() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let mut confirm = ai_dev_in_session(&server, "sh", "confirm");
+    let mut confirm = confirm
+        .arg("Deploy 1.4.0 to production?")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+
+    confirm.kill().await.unwrap();
+
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+}
+
+#[tokio::test]
+async fn a_question_outside_its_limits_ends_with_2_before_any_bar_shows() {
+    let server = Server::start();
+    let nine_choices = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+    let mut choose = vec!["choose", "Deploy where?"];
+    choose.extend(nine_choices);
+
+    let asked = ai_dev_asks(&server, "sh", &choose).await.unwrap();
+
+    assert_eq!(asked.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&asked),
+        "ai-dev choose: a pick has two to eight choices\n"
+    );
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_with_passkey_and_no_text_asks_nothing() {
+    let server = Server::start();
+
+    let asked = ai_dev_asks(&server, "sh", &["confirm", "--passkey"])
+        .await
+        .unwrap();
+
+    assert_eq!(asked.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&asked),
+        "ai-dev confirm: usage: ai-dev serve | enroll | copy | paste \
+         | confirm [--passkey] TEXT | choose TEXT CHOICE...\n"
+    );
+}
+
+#[tokio::test]
+async fn ai_dev_confirm_outside_a_session_ends_with_2() {
+    let mut confirm = tokio::process::Command::new(env!("CARGO_BIN_EXE_ai-dev"));
+    let confirm = confirm
+        .args(["confirm", "Deploy?"])
+        .env_clear()
+        .output()
+        .await
+        .unwrap();
+
+    assert_eq!(confirm.status.code(), Some(2));
+    assert_eq!(
+        stderr_of(&confirm),
+        "ai-dev confirm: AI_DEV_SESSION is not set, run it inside an ai-dev session\n"
+    );
+}
+
 #[tokio::test]
 #[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
 async fn screenshots_of_terminal_clipboard_ask() {
@@ -2798,6 +3088,98 @@ async fn screenshots_of_terminal_clipboard_copy() {
 
     ui.click("#clipboard-dismiss").await;
     copy.await.unwrap();
+}
+
+const PHONE: (i64, i64) = (412, 860);
+
+async fn screenshot_of_a_question_at_phone_width(screen: &str, command: &[&str]) {
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0, PHONE.1, 1.0, false,
+        ))
+        .await
+        .unwrap();
+    open_the_terminal(&ui, &server, "sh").await;
+    type_into_the_terminal(&ui.page, "tmux set status off; PS1='$ '; clear").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    let asked = ai_dev_asks(&server, "sh", command);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+
+    ui.screenshot_at(&server, screen, PHONE.0, PHONE.1).await;
+
+    asked.abort();
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_confirm() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_a_question_at_phone_width(
+        "terminal-confirm",
+        &["confirm", "Deploy 1.4.0 to production?"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_confirm_passkey() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_a_question_at_phone_width(
+        "terminal-confirm-passkey",
+        &["confirm", "--passkey", "Drop the staging database?"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_choose() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_a_question_at_phone_width(
+        "terminal-choose",
+        &["choose", "Deploy where?", "test", "staging", "production"],
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_block_question() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let id = Agent::of(&server)
+        .propose("migrate", "sleep 60", "The release needs the new columns.")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    let asked = ai_dev_asks(&server, "sh", &["confirm", "Run the migration?"]);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+
+    open_detail(&ui, &server, &id).await;
+    ui.wait_until(
+        "the block says a question waits",
+        "!!document.querySelector('.block .why.question')",
+    )
+    .await;
+    ui.screenshot(&server, "block-question").await;
+
+    asked.abort();
 }
 
 async fn run_sign_release_into_its_prompt(ui: &Ui, server: &Server) {

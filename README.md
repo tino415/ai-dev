@@ -179,6 +179,37 @@ up. Both commands fail with a reason when no terminal page is open, when you den
 nobody answers within 30 seconds, or when the browser refuses. They reach ai-dev over a socket only
 you can open, so no agent calls them, but a block you approve can run them. Each session has its name in `AI_DEV_SESSION`.
 
+## Questions
+
+A script in a session asks you through a bar on the session's terminal page:
+
+```sh
+ai-dev confirm "Deploy 1.4.0 to production?" && ./deploy
+ai-dev confirm --passkey "Drop the staging database?"
+target=$(ai-dev choose "Deploy where?" test staging production)
+```
+
+The bar's first line, *A program in this session asks:*, is ai-dev's own; the script's text sits in
+bold under it, so a block an agent wrote cannot pass its text off as ai-dev's. `confirm` offers
+**No** and **Yes**, `choose` a button per choice and **Dismiss**, and prints the choice tapped. The
+text is one line of up to 200 characters, and `choose` takes two to eight choices of up to 40
+characters each; a call outside that fails before any bar shows. Keys keep going to the terminal
+while the bar is up.
+
+With no terminal page open the command waits, with no time limit of its own, and the bar shows on
+the next terminal page of the session; a running block's page says a question waits. A block still
+ends at its block seconds. Ctrl-C on the command takes the bar away. One question waits per session,
+and a second fails at once.
+
+The command ends with 0 for **Yes** or a choice, 1 for **No** or **Dismiss**, and 2 when it could not
+ask: ai-dev is not running, the call is outside a session, another question waits, or the passkey
+check failed. The reason goes to stderr.
+
+With `--passkey` the bar offers **Confirm with passkey** instead of **Yes**, and only a passed
+passkey check, the same one as signing in, answers yes; a refused or failed check ends the command
+with 2. It is a speed bump against a mistaken tap, a session that runs on its own or an unlocked
+phone. It is no lock: a script can leave the flag out, and a session runs as the same user as ai-dev.
+
 ## Buttons
 
 A button is a text file in its session's folder, `$AI_DEV_HOME/sessions/<session>/`, or in a group folder

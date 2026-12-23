@@ -23,15 +23,16 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
-use crate::auth::{Auth, PASSKEY_SCRIPT};
+use crate::auth::{Auth, PASSKEY_CEREMONY, PASSKEY_SCRIPT};
 use crate::block_view::{attach_line, block_view, policy_text, session_heading, toggle_label};
 use crate::blocks;
 use crate::buttons::{self, View};
 use crate::core::{
-    Change, ClipboardAnswer, ClipboardRequest, Core, ListedSession, Starts, VariableScope,
+    Change, ClipboardAnswer, Core, ListedSession, PageRequest, Starts, VariableScope,
 };
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, esc, page, sign_in_page};
 use crate::model::*;
+use crate::question::{Asks, PageReply, Question};
 use crate::sessions::{Contents, Folder, setup_lines};
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
@@ -85,6 +86,14 @@ pub fn router(app: App) -> Router {
         .route("/sessions/{name}/terminal/socket", get(terminal_socket))
         .route("/sessions/{name}/terminal/ended", get(ended_popup))
         .route(
+            "/sessions/{name}/questions/{id}/passkey/start",
+            post(start_the_passkey_check),
+        )
+        .route(
+            "/sessions/{name}/questions/{id}/passkey/finish",
+            post(finish_the_passkey_check),
+        )
+        .route(
             "/sessions/{name}/terminal/interrupt",
             post(interrupt_in_the_terminal),
         )
@@ -118,6 +127,10 @@ pub fn router(app: App) -> Router {
         .route(
             "/static/terminal.js",
             get(|| asset(SCRIPT, REVALIDATE, TERMINAL_SCRIPT.as_bytes())),
+        )
+        .route(
+            "/static/passkey.js",
+            get(|| asset(SCRIPT, REVALIDATE, PASSKEY_CEREMONY.as_bytes())),
         )
         .route(
             "/static/manifest.webmanifest",
@@ -1002,6 +1015,37 @@ struct PageFrame {
     #[serde(default)]
     typed: bool,
     clipboard: Option<ClipboardFrame>,
+    question: Option<AnswerFrame>,
+}
+
+#[derive(Deserialize)]
+struct AnswerFrame {
+    id: u64,
+    answer: Option<String>,
+    pick: Option<String>,
+}
+
+impl AnswerFrame {
+    fn reply(self) -> Option<(u64, PageReply)> {
+        let reply = match (self.answer.as_deref(), self.pick) {
+            (_, Some(pick)) => PageReply::Picked(pick),
+            (Some("yes"), None) => PageReply::Yes,
+            (Some("no"), None) => PageReply::No,
+            (Some("dismissed"), None) => PageReply::Dismissed,
+            (Some("passkey-failed"), None) => PageReply::PasskeyFailed,
+            _ => return None,
+        };
+        Some((self.id, reply))
+    }
+}
+
+fn question_frame(id: u64, question: &Question) -> Value {
+    match &question.asks {
+        Asks::YesOrNo { passkey } => {
+            json!({ "id": id, "text": question.text, "passkey": passkey })
+        }
+        Asks::Pick(choices) => json!({ "id": id, "text": question.text, "choices": choices }),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1028,24 +1072,30 @@ impl ClipboardFrame {
 }
 
 #[derive(Default)]
-struct ClipboardAsks {
+struct PageAsks {
     waiting: HashMap<u64, tokio::sync::oneshot::Sender<ClipboardAnswer>>,
 }
 
-impl ClipboardAsks {
-    fn frame_for(&mut self, request: ClipboardRequest) -> Message {
+impl PageAsks {
+    fn frame_for(&mut self, request: PageRequest) -> Message {
         let clipboard = match request {
-            ClipboardRequest::Write { id, text, answer } => {
+            PageRequest::Write { id, text, answer } => {
                 self.waiting.insert(id, answer);
                 json!({ "id": id, "write": text })
             }
-            ClipboardRequest::Read { id, answer } => {
+            PageRequest::Read { id, answer } => {
                 self.waiting.insert(id, answer);
                 json!({ "id": id, "read": true })
             }
-            ClipboardRequest::Cancel { id } => {
+            PageRequest::Cancel { id } => {
                 self.waiting.remove(&id);
                 json!({ "id": id, "cancel": true })
+            }
+            PageRequest::Ask { id, question } => {
+                return state_frame(json!({ "question": question_frame(id, &question) }));
+            }
+            PageRequest::Withdraw { id } => {
+                return state_frame(json!({ "question": { "id": id, "withdrawn": true } }));
             }
         };
         state_frame(json!({ "clipboard": clipboard }))
@@ -1110,7 +1160,7 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
     let mut ping = tokio::time::interval(PING_EVERY);
     let mut last_heard = tokio::time::Instant::now();
     let mut page = core.open_terminal_page(&session);
-    let mut clipboard = ClipboardAsks::default();
+    let mut asks = PageAsks::default();
     send_within_deadline(&mut to_page, running_frame(running_block.as_ref())).await;
     loop {
         tokio::select! {
@@ -1153,7 +1203,10 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                             core.terminal_page_typed(page.id);
                         }
                         if let Some(answer) = frame.clipboard {
-                            clipboard.answered(answer);
+                            asks.answered(answer);
+                        }
+                        if let Some((id, reply)) = frame.question.and_then(AnswerFrame::reply) {
+                            core.answer_question(&session, id, reply);
                         }
                     }
                     Message::Close(_) => break,
@@ -1161,7 +1214,7 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                 }
             }
             Some(request) = page.requests.recv() => {
-                if !send_within_deadline(&mut to_page, clipboard.frame_for(request)).await {
+                if !send_within_deadline(&mut to_page, asks.frame_for(request)).await {
                     break;
                 }
             }
@@ -1297,7 +1350,9 @@ async fn login_page() -> Html<String> {
         "<div class=\"panel\"><h2>Sign in</h2><button id=\"go\" class=\"primary\">Sign in with passkey</button> \
 <span id=\"msg\" class=\"err\"></span><p class=\"policy\">First time? <a href=\"/enroll\">Enroll a passkey</a> \
 with a code from <code>ai-dev enroll</code>.</p></div>",
-        &format!("{PASSKEY_SCRIPT}\ngo.onclick=()=>login().catch(e=>msg.textContent=e.message);"),
+        &format!(
+            "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>login().catch(e=>msg.textContent=e.message);"
+        ),
     ))
 }
 
@@ -1307,7 +1362,7 @@ async fn enroll_page() -> Html<String> {
         "<div class=\"panel\"><h2>Enroll a passkey</h2><div class=\"row\"><input id=\"code\" placeholder=\"code from ai-dev enroll\">\
 <button id=\"go\" class=\"primary\">Enroll</button></div><p id=\"msg\" class=\"err\"></p></div>",
         &format!(
-            "{PASSKEY_SCRIPT}\ngo.onclick=()=>enroll(code.value).catch(e=>msg.textContent=e.message);"
+            "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>enroll(code.value).catch(e=>msg.textContent=e.message);"
         ),
     ))
 }
@@ -1378,6 +1433,47 @@ async fn login_finish(
         .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
     app.core.update_passkey_counter(&result).map_err(bad)?;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+}
+
+async fn start_the_passkey_check(
+    State(app): State<App>,
+    Path((session, id)): Path<(String, u64)>,
+) -> Result<Json<Value>, Fail> {
+    if !app.core.question_waits_for_the_passkey(&session, id) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no question waits for this passkey check".into(),
+        ));
+    }
+    let (challenge_id, options) = app
+        .auth
+        .start_answer_check(id, &app.core.passkeys())
+        .map_err(|e| (StatusCode::UNAUTHORIZED, e))?;
+    Ok(Json(
+        json!({ "challenge_id": challenge_id, "options": options }),
+    ))
+}
+
+async fn finish_the_passkey_check(
+    State(app): State<App>,
+    Path((session, id)): Path<(String, u64)>,
+    Json(body): Json<FinishBody<PublicKeyCredential>>,
+) -> Result<Json<Value>, Fail> {
+    let checked = app
+        .auth
+        .finish_answer_check(id, &body.challenge_id, &body.credential);
+    match checked {
+        Ok(result) => {
+            app.core.update_passkey_counter(&result).map_err(bad)?;
+            app.core.answer_yes_after_the_passkey_check(&session, id);
+            Ok(Json(json!({ "ok": true })))
+        }
+        Err(error) => {
+            app.core
+                .answer_question(&session, id, PageReply::PasskeyFailed);
+            Err((StatusCode::UNAUTHORIZED, error))
+        }
+    }
 }
 
 async fn finder_rows(State(app): State<App>) -> Json<Value> {
