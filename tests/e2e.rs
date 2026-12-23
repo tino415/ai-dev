@@ -198,11 +198,21 @@ impl Ui {
             &format!("!!document.querySelector({selector:?})"),
         )
         .await;
+        self.scroll_clear_of_the_bottom_menu(selector).await;
         self.page
             .find_element(selector)
             .await
             .unwrap()
             .click()
+            .await
+            .unwrap();
+    }
+
+    async fn scroll_clear_of_the_bottom_menu(&self, selector: &str) {
+        self.page
+            .evaluate(format!(
+                "document.querySelector({selector:?}).scrollIntoView({{block: 'center'}})"
+            ))
             .await
             .unwrap();
     }

@@ -1461,7 +1461,7 @@ async fn the_page_to_write_a_block_of_mine_is_gone() {
             .text()
             .await
             .unwrap()
-            .contains(r#"<p class="err">There is no page at <code>/new</code>.</p>"#)
+            .contains(r#"<p class="err mono">There is no page at <code>/new</code>.</p>"#)
     );
 }
 
@@ -1716,7 +1716,7 @@ async fn the_sessions_list_counts_its_sessions_and_each_row_holds_state_name_typ
         "<input name=",
         "<textarea",
         "<select",
-        "copy",
+        "?copy=",
     ] {
         assert!(!list.contains(editable), "the list holds {editable}");
     }
@@ -1842,7 +1842,7 @@ async fn an_unknown_sessions_page_answers_not_found() {
             .text()
             .await
             .unwrap()
-            .contains("<p class=\"err\">There is no page at <code>/sessions/nope</code>.</p>")
+            .contains("<p class=\"err mono\">There is no page at <code>/sessions/nope</code>.</p>")
     );
 }
 
