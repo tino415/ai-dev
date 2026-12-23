@@ -64,7 +64,6 @@ pub fn router(app: App) -> Router {
             any(|| async { Redirect::to("/buttons") }),
         )
         .route("/events", get(events))
-        .route("/new", get(new_block).post(add_block))
         .route("/b/{id}", get(detail))
         .route("/b/{id}/run", post(run_block))
         .route("/b/{id}/run-and-release", post(run_and_release_block))
@@ -252,16 +251,6 @@ struct RenderedAt {
 }
 
 #[derive(Deserialize)]
-struct AddBlockForm {
-    session: String,
-    code: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    description: String,
-}
-
-#[derive(Deserialize)]
 struct VarForm {
     name: String,
     value: Option<String>,
@@ -280,10 +269,6 @@ async fn home(State(app): State<App>, Query(q): Query<RenderedAt>) -> Html<Strin
     Html(blocks::home(&app.core, q.filter()))
 }
 
-async fn new_block(State(app): State<App>) -> Html<String> {
-    Html(blocks::new_block(&app.core))
-}
-
 async fn detail(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -296,7 +281,7 @@ async fn detail(
         }
         None => (
             StatusCode::GONE,
-            Html(page("Blocks", Section::Queue, blocks::GONE)),
+            Html(page("Queue", Section::Queue, blocks::GONE)),
         )
             .into_response(),
     }
@@ -372,35 +357,6 @@ async fn updates(
         }
     }
     events
-}
-
-async fn add_block(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Form(form): Form<AddBlockForm>,
-) -> Answer {
-    if form.code.trim().is_empty() {
-        return Err(bad("type the code to run first".into()));
-    }
-    let block = app
-        .core
-        .add_my_block(&form.session, &form.code, &form.name, &form.description)
-        .map_err(bad)?;
-    let id = block.id;
-    if !app.core.is_running(&block.session).await {
-        app.core.approve_run(&id, None, None).map_err(bad)?;
-        return Ok(navigate(&headers, &format!("/b/{id}")));
-    }
-    app.core.start_when_a_terminal_page_is_sized(&id);
-    if let Err(error) = app.core.approve_run(&id, None, None) {
-        app.core.start_at_once(&id);
-        return Err(bad(error));
-    }
-    let back = format!("/b/{id}");
-    Ok(navigate(
-        &headers,
-        &terminal_link(&block.session, &id, &back),
-    ))
 }
 
 // blocks

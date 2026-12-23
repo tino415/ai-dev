@@ -49,6 +49,21 @@ fn explained(why: &str) -> Explanation<'_> {
     }
 }
 
+fn propose_in(core: &Arc<Core>, session: &str, code: &str) -> Block {
+    let name = format!("block-{}", short_id());
+    core.propose_block(
+        session,
+        code,
+        "agent-a",
+        &Explanation {
+            name: &name,
+            description: "Runs the code.",
+            why: "to test it",
+        },
+    )
+    .unwrap()
+}
+
 async fn wait_for(core: &Core, id: &str, wanted: BlockState) -> Block {
     for _ in 0..200 {
         let block = core.block(id).unwrap();
@@ -65,10 +80,7 @@ async fn bash_block_returns_its_full_output_without_the_marker() {
     let h = harness();
     bash_session(&h.core, "sh").await;
 
-    let block = h
-        .core
-        .add_my_block("sh", "echo hello\nseq 1 300", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "echo hello\nseq 1 300");
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -83,7 +95,7 @@ async fn a_line_ending_in_a_semicolon_reaches_the_session_as_written() {
     let h = harness();
     bash_session(&h.core, "sh").await;
 
-    let block = h.core.add_my_block("sh", "echo semi \\;", "", "").unwrap();
+    let block = propose_in(&h.core, "sh", "echo semi \\;");
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -212,10 +224,7 @@ async fn unknown_variable_fails_the_block_without_typing_anything() {
     let h = harness();
     bash_session(&h.core, "sh").await;
 
-    let block = h
-        .core
-        .add_my_block("sh", "echo {{missing}}", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "echo {{missing}}");
     h.core.approve_run(&block.id, None, None).unwrap();
     let failed = wait_for(&h.core, &block.id, BlockState::Failed).await;
 
@@ -227,14 +236,8 @@ async fn two_blocks_share_one_session_and_keep_their_outputs_apart() {
     let h = harness();
     bash_session(&h.core, "sh").await;
 
-    let first = h
-        .core
-        .add_my_block("sh", "sleep 1; echo first-output", "", "")
-        .unwrap();
-    let second = h
-        .core
-        .add_my_block("sh", "echo second-output", "", "")
-        .unwrap();
+    let first = propose_in(&h.core, "sh", "sleep 1; echo first-output");
+    let second = propose_in(&h.core, "sh", "echo second-output");
     h.core.approve_run(&first.id, None, None).unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     h.core.approve_run(&second.id, None, None).unwrap();
@@ -300,7 +303,7 @@ async fn a_session_still_alive_after_a_restart_is_adopted_not_restarted() {
     let reopened = Core::open(h.dir.path(), "http://localhost:7471", &h.socket).unwrap();
 
     reopened.start_session("sh").await.unwrap();
-    let block = reopened.add_my_block("sh", "echo adopted", "", "").unwrap();
+    let block = propose_in(&reopened, "sh", "echo adopted");
     reopened.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&reopened, &block.id, BlockState::Finished).await;
 
@@ -342,10 +345,7 @@ async fn a_bash_session_starts_in_a_login_shell() {
         .unwrap();
     h.core.start_session("sh").await.unwrap();
 
-    let block = h
-        .core
-        .add_my_block("sh", "shopt login_shell", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "shopt login_shell");
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -353,25 +353,6 @@ async fn a_bash_session_starts_in_a_login_shell() {
     assert!(
         output.contains("login_shell") && output.contains("on"),
         "{output:?}"
-    );
-}
-
-#[tokio::test]
-async fn the_composer_keeps_the_session_i_last_ran_in_after_a_sessions_change() {
-    let h = harness();
-    bash_session(&h.core, "first").await;
-    bash_session(&h.core, "second").await;
-    h.core
-        .propose_block("first", "echo a", "agent-a", &explained("why"))
-        .unwrap();
-    h.core.add_my_block("second", "echo b", "", "").unwrap();
-
-    h.core.stop_session("first").await;
-    let composer = ai_dev::blocks::new_block(&h.core);
-
-    assert!(
-        composer.contains("<option selected>second</option>"),
-        "{composer}"
     );
 }
 
@@ -422,10 +403,7 @@ async fn wait_for_stopped_line(core: &Core, id: &str) -> Block {
 async fn start_and_run_starts_the_session_and_finishes_the_block() {
     let h = harness();
     stopped_bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_my_block("sh", "echo started-for-you", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "echo started-for-you");
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for_stopped_line(&h.core, &block.id).await;
 
@@ -440,10 +418,7 @@ async fn start_and_run_starts_the_session_and_finishes_the_block() {
 async fn a_failed_block_run_again_finishes_with_new_output_in_the_same_block() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let block = h
-        .core
-        .add_my_block("sh", "echo {{later}}-second-time", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "echo {{later}}-second-time");
     h.core.approve_run(&block.id, None, None).unwrap();
     wait_for(&h.core, &block.id, BlockState::Failed).await;
     set_profile(&h.core, "nb");
@@ -547,18 +522,6 @@ async fn a_failing_block_run_and_released_is_released() {
 }
 
 #[tokio::test]
-async fn run_and_release_on_a_block_i_wrote_is_refused() {
-    let h = harness();
-    bash_session(&h.core, "sh").await;
-    let block = h.core.add_my_block("sh", "echo mine", "", "").unwrap();
-
-    let refused = h.core.approve_run_and_release(&block.id, None, None);
-
-    assert!(refused.is_err());
-    assert_eq!(h.core.block(&block.id).unwrap().state, BlockState::Pending);
-}
-
-#[tokio::test]
 async fn start_and_run_keeps_the_release_of_the_first_click() {
     let h = harness();
     stopped_bash_session(&h.core, "sh").await;
@@ -637,7 +600,7 @@ async fn a_block_limit_too_large_for_the_clock_means_no_limit() {
     let h = harness();
     bash_session_with_block_limit(&h.core, "sh", Some(u64::MAX)).await;
 
-    let block = h.core.add_my_block("sh", "echo fine", "", "").unwrap();
+    let block = propose_in(&h.core, "sh", "echo fine");
     h.core.approve_run(&block.id, None, None).unwrap();
 
     wait_for(&h.core, &block.id, BlockState::Finished).await;
@@ -648,10 +611,7 @@ async fn a_block_in_a_session_with_no_limit_runs_past_one_second() {
     let h = harness();
     bash_session_with_block_limit(&h.core, "sh", None).await;
 
-    let block = h
-        .core
-        .add_my_block("sh", "sleep 2; echo late", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "sleep 2; echo late");
     h.core.approve_run(&block.id, None, None).unwrap();
     let done = wait_for(&h.core, &block.id, BlockState::Finished).await;
 
@@ -663,7 +623,7 @@ async fn a_block_in_a_session_with_a_one_second_limit_fails_without_its_end_mark
     let h = harness();
     bash_session_with_block_limit(&h.core, "sh", Some(1)).await;
 
-    let block = h.core.add_my_block("sh", "sleep 3", "", "").unwrap();
+    let block = propose_in(&h.core, "sh", "sleep 3");
     h.core.approve_run(&block.id, None, None).unwrap();
     let failed = wait_for(&h.core, &block.id, BlockState::Failed).await;
 
@@ -680,10 +640,7 @@ async fn a_block_in_a_session_with_no_limit_runs_sleep_130_to_its_end() {
     let h = harness();
     bash_session_with_block_limit(&h.core, "sh", None).await;
 
-    let block = h
-        .core
-        .add_my_block("sh", "sleep 130; echo slept", "", "")
-        .unwrap();
+    let block = propose_in(&h.core, "sh", "sleep 130; echo slept");
     h.core.approve_run(&block.id, None, None).unwrap();
     for _ in 0..1400 {
         if h.core.block(&block.id).unwrap().state == BlockState::Finished {
@@ -701,7 +658,7 @@ async fn a_block_in_a_session_with_no_limit_runs_sleep_130_to_its_end() {
 async fn a_block_that_is_not_finished_or_failed_cannot_be_deleted() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let block = h.core.add_my_block("sh", "sleep 5", "", "").unwrap();
+    let block = propose_in(&h.core, "sh", "sleep 5");
     assert!(h.core.delete_block(&block.id).is_err());
 
     h.core.approve_run(&block.id, None, None).unwrap();
@@ -823,7 +780,7 @@ async fn the_101st_one_off_block_drops_the_oldest_even_when_it_is_proposed() {
 async fn a_running_one_off_block_stays_past_the_limit_and_the_oldest_other_block_drops() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let running = h.core.add_my_block("sh", "sleep 2", "", "").unwrap();
+    let running = propose_in(&h.core, "sh", "sleep 2");
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
     let oldest_proposed = propose_one_off(&h.core, "oldest-proposed", "true").unwrap();
@@ -855,17 +812,6 @@ async fn a_one_off_name_proposed_twice_fails_until_its_first_block_drops() {
 }
 
 #[tokio::test]
-async fn a_one_off_name_i_use_is_refused_to_an_agent_with_no_hint_to_rerun_it() {
-    let h = harness();
-    saved_bash_session(&h.core, "sh");
-    h.core.add_my_block("sh", "df -h", "disk", "").unwrap();
-
-    let taken = propose_one_off(&h.core, "disk", "df -h").err().unwrap();
-
-    assert_eq!(taken, "name disk is taken by a kept block; pick another");
-}
-
-#[tokio::test]
 async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
     let h = harness();
     bash_session(&h.core, "sh").await;
@@ -874,8 +820,7 @@ async fn a_rerun_ask_queued_at_a_restart_loads_with_its_last_run_back() {
     h.core.save_session(def).unwrap();
     let asked = propose_one_off(&h.core, "disk", "echo first-run").unwrap();
     wait_for(&h.core, &asked.id, BlockState::Finished).await;
-    let busy = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
-    h.core.approve_run(&busy.id, None, None).unwrap();
+    let busy = propose_in(&h.core, "sh", "sleep 30");
     wait_for(&h.core, &busy.id, BlockState::Running).await;
     h.core
         .ask_to_rerun_one_off("disk", "agent-a", "to see if it changed")
@@ -900,15 +845,14 @@ async fn a_new_one_off_block_is_kept_when_every_other_kept_block_is_busy() {
     let mut def = h.core.session("sh").unwrap();
     def.settings.run_policy = Policy::Auto;
     h.core.save_session(def).unwrap();
-    let busy = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
-    h.core.approve_run(&busy.id, None, None).unwrap();
+    let busy = propose_in(&h.core, "sh", "sleep 30");
     wait_for(&h.core, &busy.id, BlockState::Running).await;
     propose_one_offs(&h.core, 0..100);
 
-    let mine = h.core.add_my_block("sh", "uptime", "", "").unwrap();
+    let newest = propose_in(&h.core, "sh", "uptime");
 
     assert_eq!(one_off_ids(&h.core).len(), ONE_OFF_KEPT + 2);
-    assert_eq!(one_off_ids(&h.core).last(), Some(&mine.id));
+    assert_eq!(one_off_ids(&h.core).last(), Some(&newest.id));
 }
 
 #[tokio::test]
@@ -1011,18 +955,15 @@ async fn a_rerun_ask_run_by_the_owner_ends_with_new_output_for_a_new_release() {
 }
 
 #[tokio::test]
-async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_i_wrote() {
+async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_is_gone() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     propose_one_off(&h.core, "waiting", "true").unwrap();
-    let mine = h.core.add_my_block("sh", "true", "mine", "").unwrap();
-    h.core.approve_run(&mine.id, None, None).unwrap();
-    wait_for(&h.core, &mine.id, BlockState::Finished).await;
     let running = propose_one_off(&h.core, "running", "sleep 5").unwrap();
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
 
-    let errors = ["waiting", "running", "mine", "gone"].map(|name| {
+    let errors = ["waiting", "running", "gone"].map(|name| {
         h.core
             .ask_to_rerun_one_off(name, "agent-a", "to run it again")
             .err()
@@ -1034,7 +975,6 @@ async fn a_rerun_ask_is_refused_for_a_block_that_has_not_run_or_that_i_wrote() {
         [
             "the block already waits for the owner to run it".to_string(),
             "the block is running; read it once it ends".to_string(),
-            "no kept block is named mine: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
             "no kept block is named gone: the owner removed it, or it dropped as the oldest of the last 100".to_string(),
         ]
     );
@@ -1107,10 +1047,10 @@ async fn a_rejected_one_off_block_is_deleted_by_hand() {
 async fn my_run_again_moves_a_one_off_block_to_the_top() {
     let h = harness();
     bash_session(&h.core, "sh").await;
-    let older = h.core.add_my_block("sh", "echo older", "", "").unwrap();
+    let older = propose_in(&h.core, "sh", "echo older");
     h.core.approve_run(&older.id, None, None).unwrap();
     wait_for(&h.core, &older.id, BlockState::Finished).await;
-    let newer = h.core.add_my_block("sh", "echo newer", "", "").unwrap();
+    let newer = propose_in(&h.core, "sh", "echo newer");
 
     h.core.rerun_block(&older.id).unwrap();
 
@@ -1141,12 +1081,33 @@ async fn the_101st_one_off_block_survives_a_restart_with_its_output_in_a_private
     assert_eq!(mode & 0o777, 0o600);
 }
 
+#[test]
+fn a_stored_block_the_owner_wrote_is_dropped_at_load_and_an_agents_block_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let owners = Block::new(Home::OneOff, "sh", "echo mine", HUMAN);
+    let agents = Block::new(Home::OneOff, "sh", "echo theirs", "agent-a");
+    std::fs::write(
+        dir.path().join("one-off.json"),
+        serde_json::to_string(&[&owners, &agents]).unwrap(),
+    )
+    .unwrap();
+
+    let core = Core::open(dir.path(), "http://localhost:7471", "unused").unwrap();
+
+    let loaded: Vec<String> = core
+        .one_off_blocks_oldest_first()
+        .into_iter()
+        .map(|block| block.id)
+        .collect();
+    assert_eq!(loaded, [agents.id]);
+}
+
 #[tokio::test]
 async fn a_one_off_block_running_at_a_restart_loads_failed_and_a_proposed_one_stays_proposed() {
     let h = harness();
     bash_session(&h.core, "sh").await;
     let proposed = propose_one_off(&h.core, "proposed", "true").unwrap();
-    let running = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
+    let running = propose_in(&h.core, "sh", "sleep 30");
     h.core.approve_run(&running.id, None, None).unwrap();
     wait_for(&h.core, &running.id, BlockState::Running).await;
 
@@ -1692,7 +1653,7 @@ async fn queued_button_has_no_controls_and_offers_restart_if_the_session_stops()
     let folder = h.dir.path().join("sessions/sh/tools");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(folder.join("check"), "echo ready").unwrap();
-    let first = h.core.add_my_block("sh", "sleep 30", "", "").unwrap();
+    let first = propose_in(&h.core, "sh", "sleep 30");
     h.core.approve_run(&first.id, None, None).unwrap();
     wait_for(&h.core, &first.id, BlockState::Running).await;
     let id = h

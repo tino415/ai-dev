@@ -280,7 +280,12 @@ impl Core {
         }
         let vars: Variables = read_json(&dir.join("variables.json"))?;
         let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
-        let mut blocks = one_offs_after_a_restart(one_off);
+        let mut blocks = one_offs_after_a_restart(
+            one_off
+                .into_iter()
+                .filter(Block::proposed_by_agent)
+                .collect(),
+        );
         let button_runs: Vec<Block> = read_json(&dir.join(BUTTON_FILE))?;
         blocks.extend(one_offs_after_a_restart(
             button_runs
@@ -726,17 +731,6 @@ impl Core {
 
     pub fn block(&self, id: &str) -> Option<Block> {
         self.state().blocks.iter().find(|b| b.id == id).cloned()
-    }
-
-    pub fn add_my_block(
-        self: &Arc<Self>,
-        session: &str,
-        code: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<Block> {
-        let labels = my_labels(name, description);
-        self.insert_block(Home::OneOff, session, code, HUMAN, labels)
     }
 
     pub fn propose_block(
@@ -1676,20 +1670,9 @@ fn name_free_in(state: &State, home: &Home, name: &str) -> Result<()> {
     match (holder, home) {
         (None, _) => Ok(()),
         (Some(_), Home::Button) => Err("duplicate button".into()),
-        (Some(holder), Home::OneOff) if holder.proposed_by_agent() => Err(format!(
+        (Some(_), Home::OneOff) => Err(format!(
             "name {name} is taken by a kept block; pick another, or ask to rerun that one"
         )),
-        (Some(_), Home::OneOff) => Err(format!(
-            "name {name} is taken by a kept block; pick another"
-        )),
-    }
-}
-
-fn my_labels(name: &str, description: &str) -> Labels {
-    Labels {
-        name: unless_blank(name).map(str::to_string),
-        description: unless_blank(description).map(str::to_string),
-        why: None,
     }
 }
 

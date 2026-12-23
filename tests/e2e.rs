@@ -1385,7 +1385,7 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
 }
 
 #[tokio::test]
-async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_block() {
+async fn run_and_let_read_is_absent_under_an_auto_read_policy() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1408,23 +1408,6 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
         ))
         .await
     );
-    ui.open(&server.url("/new")).await;
-    ui.click("#composer textarea").await;
-    ui.type_into("#composer textarea", "echo mine").await;
-    ui.click("#composer button.ok").await;
-    ui.wait_until(
-        "my block waits for the stopped session",
-        "document.querySelector('.block.me .stopped')",
-    )
-    .await;
-
-    let on_my_block: bool = ui
-        .eval(&format!(
-            "!!document.querySelector('.block.me {RUN_AND_LET_READ}')"
-        ))
-        .await;
-    assert!(!on_my_block);
-
     open_detail(&ui, &server, &id).await;
     ui.post_from_the_page(
         "/sessions/sh/settings",

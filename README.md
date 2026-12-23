@@ -63,12 +63,20 @@ A block that ran gives `columns`, the width of the terminal it ran in, so a line
 and `owner_typed_into_the_terminal` when you typed into it while it ran.
 `rerun_block(agent, name, why)` asks for a fresh run and read decision.
 
-## Blocks
+## Queue
 
-Open a row to see its script, actions and output at `/b/<id>`. On wide screens the list stays beside it.
-Use the session chips to narrow the list or choose **+ New block** to write your own.
+Queue holds the blocks agents propose, grouped by state, the groups that need you first:
 
-Blocks shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
+- Asks to run: proposed blocks, and blocks an agent asks to run again
+- Waits for read: blocks that ran and wait for Let agent read or Keep hidden
+- Running: queued and running blocks
+- Ran: blocks whose read is decided, a failed one marked failed, and rejected blocks
+
+Each group shows its count and folds, and an empty group is not drawn. A row names its state only where its group
+does not: asks to run again, failed, kept hidden or rejected. Open a row to see its script, actions and output at
+`/b/<id>`. On wide screens the list stays beside it. Use the session chips to narrow the list.
+
+Queue keeps the latest 100 blocks, newest first in each group. Names use up to 40 lowercase letters, digits,
 hyphens or underscores. Rejecting a block frees its name. Run again moves a block to the top.
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
 or Run and let read to release the result as soon as the command ends. Run opens the session's terminal page
@@ -84,8 +92,8 @@ comes first. Enter or a tap opens the block's page, or the button's place on But
 
 Scripts are coloured by their session's type: bash as shell, iex as Elixir, psql and mysql as SQL.
 Keywords, strings, numbers and comments each get a colour, and `{{name}}` variables keep their mark.
-A block whose session is gone stays plain, and output is never coloured. A proposed or
-saved script shows coloured; Edit swaps in a text field, and Run sends whatever the field holds.
+A block whose session is gone stays plain, and output is never coloured. A proposed
+script shows coloured; Edit swaps in a text field, and Run sends whatever the field holds.
 
 ## Folds
 
@@ -150,7 +158,7 @@ After an interrupt the end marker is typed again in every session.
 
 ## Terminal
 
-A running session's `Terminal ↗` link, in Blocks and on the Sessions page, opens `/sessions/<name>/terminal`
+A running session's `Terminal ↗` link, in Queue and on the Sessions page, opens `/sessions/<name>/terminal`
 in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`. While a block or a button runs,
 the line under the name says so, such as `Block sign-release is running here: what you type goes into its output.`,
 and its Interrupt sends Ctrl-C.

@@ -36,8 +36,23 @@ async fn harness_with(session: impl FnOnce(&Path) -> Session) -> Harness {
     Harness { dir, core, socket }
 }
 
+fn propose(core: &Arc<Core>, code: &str) -> Block {
+    let name = format!("block-{}", short_id());
+    core.propose_block(
+        "sh",
+        code,
+        "agent-a",
+        &ai_dev::core::Explanation {
+            name: &name,
+            description: "Runs the code.",
+            why: "to test it",
+        },
+    )
+    .unwrap()
+}
+
 async fn run_block(core: &Arc<Core>, code: &str) -> Block {
-    let block = core.add_my_block("sh", code, "", "").unwrap();
+    let block = propose(core, code);
     core.approve_run(&block.id, None, None).unwrap();
     block
 }
@@ -247,7 +262,7 @@ async fn enter_at_a_psql_prompt_types_the_end_marker_again() {
 #[tokio::test]
 async fn interrupt_is_refused_for_a_block_that_is_not_running() {
     let h = harness_with_bash_session().await;
-    let block = h.core.add_my_block("sh", "echo hi", "", "").unwrap();
+    let block = propose(&h.core, "echo hi");
     assert!(h.core.interrupt_block(&block.id).await.is_err());
 }
 

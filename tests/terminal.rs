@@ -263,13 +263,13 @@ async fn the_page_hears_which_block_runs_when_it_ends_and_when_the_session_stops
     })
     .await;
 
-    let block = server.core.add_my_block("sh", "sleep 1", "", "").unwrap();
+    let block = propose(&server.core, "sleeper", "sleep 1");
     server.core.approve_run(&block.id, None, None).unwrap();
     next_state(&mut socket, "the block running", |state| {
         state
             == &json!({
                 "running_block": block.id,
-                "running_line": format!("Block {} is running here: what you type goes into its output.", block.id),
+                "running_line": "Block sleeper is running here: what you type goes into its output.",
             })
     })
     .await;
@@ -283,6 +283,20 @@ async fn the_page_hears_which_block_runs_when_it_ends_and_when_the_session_stops
         state == &json!({ "session": "stopped" })
     })
     .await;
+}
+
+fn propose(core: &Arc<Core>, name: &str, code: &str) -> Block {
+    core.propose_block(
+        "sh",
+        code,
+        "agent-a",
+        &ai_dev::core::Explanation {
+            name,
+            description: "Runs the code.",
+            why: "to test it",
+        },
+    )
+    .unwrap()
 }
 
 async fn wait_for_the_block_to_end(core: &Core, id: &str) -> Block {
@@ -303,10 +317,7 @@ async fn wait_for_the_block_to_end(core: &Core, id: &str) -> Block {
 #[tokio::test]
 async fn a_block_run_from_a_page_starts_once_the_terminal_page_sized_the_session() {
     let server = server_with_a_running_shell().await;
-    let block = server
-        .core
-        .add_my_block("sh", "echo sized", "", "")
-        .unwrap();
+    let block = propose(&server.core, "sized", "echo sized");
     server.core.start_when_a_terminal_page_is_sized(&block.id);
     server.core.approve_run(&block.id, None, None).unwrap();
 
@@ -326,10 +337,11 @@ async fn a_block_run_from_a_page_starts_once_the_terminal_page_sized_the_session
 async fn keys_typed_on_the_page_go_into_the_running_block_and_mark_it() {
     let server = server_with_a_running_shell().await;
     let mut socket = server.open_terminal(ORIGIN, true, 80, 24).await.unwrap();
-    let block = server
-        .core
-        .add_my_block("sh", "read -r answer; echo \"got $answer\"", "", "")
-        .unwrap();
+    let block = propose(
+        &server.core,
+        "answer",
+        "read -r answer; echo \"got $answer\"",
+    );
     server.core.approve_run(&block.id, None, None).unwrap();
     next_state(&mut socket, "the block running", |state| {
         state["running_block"] == json!(block.id)

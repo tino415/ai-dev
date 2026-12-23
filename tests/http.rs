@@ -135,17 +135,6 @@ impl Server {
         set_cookie.split(';').next().unwrap().to_string()
     }
 
-    async fn add_my_block(&self, cookie: &str, form: &[(&str, &str)]) -> reqwest::Response {
-        self.client
-            .post(format!("{}/new", self.base))
-            .header("cookie", cookie)
-            .header("hx-request", "true")
-            .form(form)
-            .send()
-            .await
-            .unwrap()
-    }
-
     async fn blocks_page(&self, cookie: &str, path: &str) -> String {
         self.client
             .get(format!("{}{path}", self.base))
@@ -178,7 +167,6 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/b/x/hide",
         "/b/x/delete",
         "/b/x/interrupt",
-        "/new",
         "/buttons/sh/tools/check/run",
         "/buttons/sh/tools/check/start-and-run",
         "/buttons/sh/tools/check/cancel-start",
@@ -289,23 +277,6 @@ async fn read_block_returns_the_output_only_after_let_agent_read() {
         released["output"]["text"].as_str().unwrap().trim(),
         "load-42"
     );
-}
-
-#[tokio::test]
-async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
-    let s = server().await;
-    s.core
-        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
-        .unwrap();
-    s.core
-        .add_my_block("sh", "psql postgres://admin:pw@db", "load", "")
-        .unwrap();
-    let [_, read, _] = one_off_calls();
-
-    let reply = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
-
-    assert_eq!(reply["state"], "removed", "{reply}");
-    assert!(!reply.to_string().contains("admin:pw"), "{reply}");
 }
 
 #[tokio::test]
@@ -420,40 +391,6 @@ async fn with_a_session(s: &Server) {
 }
 
 #[tokio::test]
-async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_page() {
-    let s = server().await;
-    with_a_session(&s).await;
-    let cookie = s.signed_in_cookie();
-
-    let posted = s
-        .add_my_block(
-            &cookie,
-            &[
-                ("session", "sh"),
-                ("code", "df -h /data"),
-                ("name", "data-disk"),
-                ("description", "Free space on the data volume."),
-            ],
-        )
-        .await;
-
-    assert_eq!(posted.status(), 200);
-    let page = s
-        .blocks_page(&cookie, posted.headers()["hx-redirect"].to_str().unwrap())
-        .await;
-    assert!(
-        page.contains(
-            "<div class=\"bhead\"><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
-        ),
-        "{page}"
-    );
-    assert!(
-        page.contains("<div class=\"what\">Free space on the data volume.</div>"),
-        "{page}"
-    );
-}
-
-#[tokio::test]
 async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     let s = server().await;
     with_a_session(&s).await;
@@ -479,24 +416,6 @@ async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     assert!(block.contains(">ls</textarea>"), "{block}");
     assert!(!block.contains("<details"), "{block}");
     assert!(!block.contains("bfold"), "{block}");
-}
-
-#[tokio::test]
-async fn a_block_of_mine_posted_under_a_taken_name_adds_no_block() {
-    let s = server().await;
-    with_a_session(&s).await;
-    let cookie = s.signed_in_cookie();
-    let form = [("session", "sh"), ("code", "uptime"), ("name", "load")];
-    s.add_my_block(&cookie, &form).await;
-
-    let refused = s.add_my_block(&cookie, &form).await;
-
-    assert_eq!(refused.status(), 400);
-    assert_eq!(
-        refused.text().await.unwrap(),
-        "name load is taken by a kept block; pick another"
-    );
-    assert_eq!(s.core.one_off_blocks_oldest_first().len(), 1);
 }
 
 #[tokio::test]
@@ -698,19 +617,12 @@ async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
         .save_session(Session::from_preset("dev", Preset::Bash, "", &[]))
         .unwrap();
     let cookie = s.signed_in_cookie();
-    let first = s
-        .core
-        .add_my_block("sh", "echo selected", "first", "")
-        .unwrap();
-    s.core
-        .add_my_block("dev", "echo private", "other", "")
-        .unwrap();
-    s.core
-        .add_my_block("sh", "echo label\necho body", "", "")
-        .unwrap();
+    let first = s.propose("first", "echo selected");
+    s.propose_in("dev", "other", "echo private");
+    s.propose("label", "echo label\necho body");
     let list = s.blocks_page(&cookie, "/?session=sh").await;
     assert!(list.contains(">first</b>"));
-    assert!(list.contains(">echo label</b>"));
+    assert!(list.contains(">label</b>"));
     assert!(!list.contains("echo body"));
     assert!(!list.contains(">other</b>"));
     assert!(!list.contains("echo selected"));
@@ -1137,19 +1049,12 @@ async fn a_folder_whose_type_is_not_one_of_the_four_is_listed_with_its_reason_an
 }
 
 #[tokio::test]
-async fn find_lists_named_blocks_newest_first_then_buttons_and_leaves_out_unnamed_blocks() {
+async fn find_lists_blocks_newest_first_then_buttons() {
     let s = server().await;
     with_a_session(&s).await;
     let cookie = s.signed_in_cookie();
-    for (name, code) in [("pin-status", "git log -1"), ("", "uptime"), ("pods", "ls")] {
-        let posted = s
-            .add_my_block(
-                &cookie,
-                &[("session", "sh"), ("code", code), ("name", name)],
-            )
-            .await;
-        assert_eq!(posted.status(), 200);
-    }
+    s.propose("pin-status", "git log -1");
+    s.propose("pods", "ls");
     let buttons = s.session_file("sh", "greetings");
     std::fs::create_dir_all(&buttons).unwrap();
     std::fs::write(buttons.join("hello.sh"), "echo hello\n").unwrap();
@@ -1339,17 +1244,13 @@ async fn tablet_button_takes_an_interrupt_only_for_the_running_script() {
     let page = s.get_page(BUTTON).await;
     assert_eq!(page.status(), 200);
     assert!(page.text().await.unwrap().contains(&interrupt));
-    let other = s
-        .core
-        .add_my_block("sh", "echo other", "check", "")
-        .unwrap();
+    let other = s.propose("check", "echo other");
     assert!(
         s.post_from_button_page(&format!("{BUTTON}/{}/interrupt", other.id), "")
             .await
             .status()
             .is_client_error()
     );
-    assert!(s.core.agents_block_named("check").is_none());
     s.post_from_button_page(&interrupt, "")
         .await
         .error_for_status()
@@ -1533,6 +1434,59 @@ async fn an_unknown_url_answers_not_found_with_a_page_linking_back_to_buttons() 
     ));
 }
 
+#[tokio::test]
+async fn the_page_to_write_a_block_of_mine_is_gone() {
+    let s = server().await;
+
+    let response = s.get_page("/new").await;
+
+    assert_eq!(response.status(), 404);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains(r#"<p class="err">There is no page at <code>/new</code>.</p>"#)
+    );
+}
+
+#[tokio::test]
+async fn an_empty_queue_says_nothing_is_waiting_and_offers_no_new_block() {
+    let s = server().await;
+
+    let page = s.get_page("/").await.text().await.unwrap();
+
+    assert!(page.contains("<title>Queue · ai-dev</title>"), "{page}");
+    assert!(
+        page.contains("Nothing is waiting. An agent's blocks show up here."),
+        "{page}"
+    );
+    assert!(!page.contains("New block"), "{page}");
+}
+
+#[tokio::test]
+async fn a_block_links_back_to_queue() {
+    let s = server().await;
+    with_a_session(&s).await;
+    let block = s.propose("disk", "df -h");
+
+    let page = s
+        .get_page(&format!("/b/{}", block.id))
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(
+        page.contains(r#"<a class="back" href="/">← Queue</a>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<details class="grp" data-group="asks" open><summary><span>Asks to run</span><span class="cnt">1</span></summary>"#),
+        "{page}"
+    );
+}
+
 impl Server {
     async fn wait_for_state(&self, id: &str, wanted: BlockState) -> Block {
         tokio::time::timeout(std::time::Duration::from_secs(15), async {
@@ -1562,9 +1516,13 @@ impl Server {
     }
 
     fn propose(&self, name: &str, code: &str) -> Block {
+        self.propose_in("sh", name, code)
+    }
+
+    fn propose_in(&self, session: &str, name: &str, code: &str) -> Block {
         self.core
             .propose_block(
-                "sh",
+                session,
                 code,
                 "agent-a",
                 &ai_dev::core::Explanation {

@@ -104,7 +104,7 @@ pub fn block_view(version: u64, core: &Core, block: &Block) -> String {
     };
     format!(
         "<div class=\"block {side}{rejected}\" {live}><div class=\"bhead\">{name}<span class=\"who\">{who}</span> → <b>{session}</b>\
-<span class=\"state {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{running}{agent_view}</div>",
+<span class=\"state st {badge}\">{state}</span></div>{description}{why}{body}{output}{hold_read}{running}{agent_view}</div>",
         side = if by_agent { "agent" } else { "me" },
         rejected = if rejected_one_off { " rejected" } else { "" },
         who = if by_agent {
@@ -143,7 +143,6 @@ pub fn state_badge(block: &Block) -> (&'static str, String) {
             ("s-proposed", "asks to run again".to_string())
         }
         BlockState::Pending => ("s-proposed", "proposed".to_string()),
-        BlockState::Saved => ("s-draft", "saved".to_string()),
         BlockState::Rejected => ("s-draft", "rejected".to_string()),
         BlockState::Queued | BlockState::Running
             if block.release_when_done && !block.typed_into =>
@@ -178,7 +177,7 @@ fn code_and_actions(
     reads_wait_for_a_click: bool,
     language: Option<Language>,
 ) -> String {
-    if matches!(block.state, BlockState::Pending | BlockState::Saved) {
+    if block.state == BlockState::Pending {
         let rows = block.code.lines().count().clamp(2, 20);
         let (run_class, note) = if block.proposed_by_agent() {
             (
@@ -190,7 +189,7 @@ fn code_and_actions(
         };
         let run_and_release = if reads_wait_for_a_click {
             format!(
-                "<button class=\"ok\" hx-post=\"/b/{id}/run-and-release\" hx-include=\"closest .block\" data-working=\"Running…\">Run and let read</button>",
+                "<button class=\"ok wide\" hx-post=\"/b/{id}/run-and-release\" hx-include=\"closest .block\" data-working=\"Running…\">Run and let read</button>",
                 id = block.id
             )
         } else {
@@ -236,7 +235,7 @@ fn code_and_actions(
         .unwrap_or_default();
     let rerun = if block.state == BlockState::Rejected {
         format!(
-            "<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from Blocks?\" data-working=\"Deleting…\">Delete</button></div>",
+            "<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from Queue?\" data-working=\"Deleting…\">Delete</button></div>",
             id = block.id,
         )
     } else if matches!(block.state, BlockState::Finished | BlockState::Failed) {
@@ -245,7 +244,7 @@ fn code_and_actions(
 <button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from {page}? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>",
             id = block.id,
             page = match block.home {
-                Home::OneOff => "Blocks",
+                Home::OneOff => "Queue",
                 Home::Button => "Buttons",
             },
         )
@@ -409,7 +408,7 @@ fn how_the_agent_reads(block: &Block) -> String {
 
 fn what_the_agent_reads(block: &Block) -> String {
     match (block.state, block.read, &block.output) {
-        (BlockState::Pending | BlockState::Saved, _, _) => "waiting for you to run it".to_string(),
+        (BlockState::Pending, _, _) => "waiting for you to run it".to_string(),
         (BlockState::Rejected, _, _) if block.note.is_some() => {
             "rejected, with your note".to_string()
         }
@@ -422,48 +421,6 @@ fn what_the_agent_reads(block: &Block) -> String {
         (_, _, Some(_)) => "\"finished, waiting for the owner to release the output\"".to_string(),
         (_, _, None) => "no output".to_string(),
     }
-}
-
-// composer
-
-pub fn composer_card(
-    version: u64,
-    sessions: &[SessionDef],
-    chosen: Option<String>,
-    action: &str,
-) -> String {
-    let live = live("composer", "composer", version);
-    if sessions.is_empty() {
-        return format!(
-            "<div class=\"block me\" {live}><div class=\"bhead\"><span class=\"who\">me</span></div>\
-<p class=\"why\">No sessions yet. <a href=\"/sessions\">Define one</a> to run blocks in it.</p><p></p></div>"
-        );
-    }
-    let chosen = chosen.unwrap_or_else(|| sessions[0].name.clone());
-    let options: String = sessions
-        .iter()
-        .map(|def| {
-            let selected = if def.name == chosen { " selected" } else { "" };
-            format!("<option{selected}>{}</option>", esc(&def.name))
-        })
-        .collect();
-    format!(
-        "<div class=\"block me\" {live}><div class=\"bhead\"><span class=\"who\">me</span> → <select name=\"session\">{options}</select>\
-<input name=\"name\" placeholder=\"name (optional)\" autocapitalize=\"none\" spellcheck=\"false\">\
-<span class=\"state s-draft\">draft</span></div>\
-<input class=\"describe\" name=\"description\" placeholder=\"what it does (optional)\">\
-<textarea name=\"code\" class=\"code\" rows=\"3\" spellcheck=\"false\" placeholder=\"code to run; {{{{name}}}} fills a variable\"></textarea>\
-<div class=\"actions\"><button class=\"ok\" hx-post=\"{action}\" hx-include=\"closest .block\" data-working=\"Running…\">Run</button></div></div>",
-    )
-}
-
-pub fn session_i_last_ran_in(blocks_oldest_first: &[Block]) -> Option<String> {
-    blocks_oldest_first
-        .iter()
-        .rev()
-        .filter(|block| !block.state.is_dropped())
-        .find(|block| block.author == HUMAN)
-        .map(|block| block.session.clone())
 }
 
 fn script_label(language: Option<Language>) -> String {
@@ -481,10 +438,11 @@ mod tests {
         (1..=count).map(|n| format!("line {n}\n")).collect()
     }
 
-    fn my_block(state: BlockState, code: &str, output: Option<&str>) -> Block {
-        let mut block = Block::new(Home::OneOff, "sh", code, HUMAN);
+    fn agents_block(state: BlockState, code: &str, output: Option<&str>) -> Block {
+        let mut block = Block::new(Home::OneOff, "sh", code, "agent-a");
         block.state = state;
         block.output = output.map(str::to_string);
+        block.read = ReadDecision::Released;
         block
     }
 
@@ -499,7 +457,7 @@ mod tests {
 
     #[test]
     fn a_finished_block_with_eleven_output_lines_renders_its_output_folded() {
-        let block = my_block(BlockState::Finished, "seq 11", Some(&lines(11)));
+        let block = agents_block(BlockState::Finished, "seq 11", Some(&lines(11)));
         assert!(
             output_view(&block).starts_with(
                 "<details class=\"part\" data-fold=\"output\"><summary class=\"label\">output <span class=\"count\">· 11 lines</span></summary>"
@@ -511,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_finished_block_with_ten_output_lines_renders_its_output_open() {
-        let block = my_block(BlockState::Finished, "seq 10", Some(&lines(10)));
+        let block = agents_block(BlockState::Finished, "seq 10", Some(&lines(10)));
         assert!(
             output_view(&block).starts_with(
                 "<details class=\"part\" data-fold=\"output\" open><summary class=\"label\">output <span class=\"count\">· 10 lines</span></summary>"
@@ -523,8 +481,8 @@ mod tests {
 
     #[test]
     fn the_read_decision_stays_outside_the_folded_output() {
-        let mut block = my_block(BlockState::Finished, "seq 11", Some(&lines(11)));
-        block.author = "agent-a".to_string();
+        let mut block = agents_block(BlockState::Finished, "seq 11", Some(&lines(11)));
+        block.read = ReadDecision::Undecided;
         let html = output_view(&block);
         let decision = html.find("Let agent read").unwrap();
         assert!(html.find("</details>").unwrap() < decision, "{html}");
@@ -536,7 +494,7 @@ mod tests {
 
     #[test]
     fn a_script_of_one_line_folds_with_the_original_the_agent_proposed() {
-        let mut block = my_block(BlockState::Finished, "ls -l", Some("total 0\n"));
+        let mut block = agents_block(BlockState::Finished, "ls -l", Some("total 0\n"));
         block.proposed_code = Some("ls".to_string());
         block.note = Some("long listing".to_string());
         let html = code_and_actions(&block, false, None);
@@ -552,21 +510,21 @@ mod tests {
 
     #[test]
     fn a_ran_script_and_the_original_the_agent_proposed_colour_under_a_label_naming_the_language() {
-        let mut block = my_block(BlockState::Finished, "ls -l # long", Some("total 0\n"));
+        let mut block = agents_block(BlockState::Finished, "ls -l # long", Some("total 0\n"));
         block.proposed_code = Some("ls # short".to_string());
         assert_eq!(
             code_and_actions(&block, false, Some(Language::Shell)),
             "<details class=\"part\" data-fold=\"script\" open><summary class=\"label\">script <span class=\"lang\">· bash</span> <span class=\"count\">· 1 line</span></summary>\
 <pre>ls -l <span class=\"c\"># long</span></pre><div class=\"label\">the agent proposed</div><pre>ls <span class=\"c\"># short</span></pre></details>\
 <div class=\"actions\"><button hx-post=\"/b/{id}/rerun\" data-working=\"Running…\">Run again</button>\
-<button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from Blocks? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>"
+<button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this block and its output from Queue? The session log keeps what it printed.\" data-working=\"Deleting…\">Delete</button></div>"
                 .replace("{id}", &block.id)
         );
     }
 
     #[test]
     fn a_long_script_of_a_failed_block_starts_folded() {
-        let block = my_block(BlockState::Failed, &lines(12), Some("boom\n"));
+        let block = agents_block(BlockState::Failed, &lines(12), Some("boom\n"));
         assert!(
             code_and_actions(&block, false, None)
                 .starts_with("<details class=\"part\" data-fold=\"script\"><summary"),
@@ -578,7 +536,7 @@ mod tests {
     #[test]
     fn a_proposed_block_shows_its_script_coloured_with_an_edit_link_and_a_hidden_text_field_without_folds()
      {
-        let block = my_block(BlockState::Pending, "if true; then echo {{who}}; fi", None);
+        let block = agents_block(BlockState::Pending, "if true; then echo {{who}}; fi", None);
         let html = code_and_actions(&block, false, Some(Language::Shell));
         assert!(
             html.starts_with(
@@ -594,12 +552,23 @@ mod tests {
     fn rendered(state: BlockState) -> String {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path(), "http://localhost:7471", "aidev-test-view").unwrap();
-        block_view(1, &core, &my_block(state, "echo hi", None))
+        block_view(1, &core, &agents_block(state, "echo hi", None))
     }
 
     #[test]
     fn a_proposed_block_has_no_fold_button() {
         let html = rendered(BlockState::Pending);
         assert!(!html.contains("class=\"bfold\""), "{html}");
+    }
+
+    #[test]
+    fn a_rejected_block_asks_before_it_is_removed_from_queue() {
+        let block = agents_block(BlockState::Rejected, "echo hi", None);
+        assert_eq!(
+            code_and_actions(&block, false, None),
+            "<details class=\"part\" data-fold=\"script\" open><summary class=\"label\">script <span class=\"count\">· 1 line</span></summary><pre>echo hi</pre></details>\
+<div class=\"actions\"><button class=\"no\" hx-post=\"/b/{id}/delete\" hx-confirm=\"Remove this rejected block from Queue?\" data-working=\"Deleting…\">Delete</button></div>"
+                .replace("{id}", &block.id)
+        );
     }
 }
