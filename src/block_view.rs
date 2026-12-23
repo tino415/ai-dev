@@ -11,27 +11,6 @@ pub fn live(id: &str, event: &str, version: u64) -> String {
 
 // sessions
 
-pub fn session_heading(name: &str, kind: &str, running: bool) -> String {
-    format!(
-        "<span class=\"dot{off}\"></span><b>{n}</b> <span class=\"kind\">{kind}</span>",
-        off = if running { "" } else { " off" },
-        n = esc(name),
-        kind = esc(kind),
-    )
-}
-
-pub fn attach_line(core: &Core, name: &str, running: bool) -> String {
-    if !running {
-        return String::new();
-    }
-    format!(
-        "<div class=\"policy\"><code>tmux -L {socket} attach -t {n}</code> \
-<a href=\"/sessions/{n}/terminal\" target=\"_blank\" rel=\"noopener\">Terminal ↗</a></div>",
-        socket = esc(core.tmux_socket()),
-        n = esc(name)
-    )
-}
-
 pub fn toggle_label(running: bool) -> (&'static str, &'static str) {
     if running {
         ("stop", "Stopping…")

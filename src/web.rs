@@ -588,7 +588,11 @@ const NO_SESSIONS: &str = "<div class=\"empty\"><span class=\"big\">No sessions 
 const BLOCK_SECONDS_RULE: &str = "block seconds is a whole number above 0, or empty for no limit";
 
 async fn sessions_page(State(app): State<App>) -> Html<String> {
-    Html(page("Sessions", Section::Sessions, &session_list(&app.core.sessions().await)))
+    Html(page(
+        "Sessions",
+        Section::Sessions,
+        &session_list(&app.core.sessions().await),
+    ))
 }
 
 fn session_list(listed: &[ListedSession]) -> String {
@@ -1169,7 +1173,11 @@ async fn refused_block_seconds_page(
     let typed = SettingsFields::typed_with_refused_block_seconds(form, def);
     Ok((
         StatusCode::UNPROCESSABLE_ENTITY,
-        Html(page(name, Section::Sessions, &session_detail(core, &listed, Some(typed)))),
+        Html(page(
+            name,
+            Section::Sessions,
+            &session_detail(core, &listed, Some(typed)),
+        )),
     )
         .into_response())
 }
