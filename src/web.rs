@@ -744,7 +744,9 @@ fn session_detail(core: &Core, listed: &ListedSession, typed: Option<SettingsFie
                 let fields = typed.unwrap_or_else(|| SettingsFields::saved(def, &listed.settings));
                 startable_session_detail(core, listed, folder, def, &fields)
             }
-            Contents::CannotStart(reason) => session_that_cannot_start_detail(folder, reason),
+            Contents::CannotStart(reason) => {
+                session_that_cannot_start_detail(core, listed, folder, reason)
+            }
         },
     };
     format!(
@@ -781,14 +783,27 @@ fn startable_session_detail(
     )
 }
 
-fn session_that_cannot_start_detail(folder: &Folder, reason: &str) -> String {
+fn session_that_cannot_start_detail(
+    core: &Core,
+    listed: &ListedSession,
+    folder: &Folder,
+    reason: &str,
+) -> String {
+    let running = listed.running;
+    let stop = if running {
+        toggle_form(&folder.name, true, ReturnTo::SessionPage)
+    } else {
+        String::new()
+    };
     format!(
         "<div class=\"shead bad\">{CANNOT_START_STATE}<b>{n}</b><span class=\"kind\">cannot start</span>\
-<div class=\"l2 err\">{reason}</div>{folder_line}</div><div class=\"zone\">{delete}</div>",
+<div class=\"l2 err\">{reason}</div>{attach}{folder_line}<div class=\"acts\">{stop}</div></div>\
+<div class=\"zone\">{delete}</div>",
         n = esc(&folder.name),
         reason = esc(reason),
+        attach = attach_line(core, &folder.name, running),
         folder_line = folder_line(folder),
-        delete = delete_box(folder, false),
+        delete = delete_box(folder, running),
     )
 }
 

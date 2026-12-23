@@ -1831,6 +1831,23 @@ async fn a_running_sessions_page_holds_its_attach_line_stop_and_the_next_start_n
 }
 
 #[tokio::test]
+async fn a_running_session_that_can_no_longer_start_still_offers_stop_and_says_delete_stops_it() {
+    let s = server_with_a_running_shell().await;
+    std::fs::write(s.session_file("sh", "type"), "zsh\n").unwrap();
+
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions/sh").await;
+
+    assert!(page.contains(&format!(
+        "<div class=\"l2\"><code>tmux -L {} attach -t sh</code>",
+        s.socket
+    )));
+    assert!(page.contains(
+        "<div class=\"acts\"><form method=\"post\" action=\"/sessions/sh/stop\"><button data-working=\"Stopping…\">stop</button></form></div>"
+    ));
+    assert!(page.contains("Delete sh? This stops it and removes sessions/sh/."));
+}
+
+#[tokio::test]
 async fn an_unknown_sessions_page_answers_not_found() {
     let s = server().await;
 

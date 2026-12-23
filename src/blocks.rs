@@ -126,7 +126,7 @@ impl QueueGroup {
 
     fn of(block: &Block) -> Option<QueueGroup> {
         match (block.state, block.read) {
-            (BlockState::Pending, _) => Some(QueueGroup::AsksToRun),
+            (BlockState::Pending | BlockState::Saved, _) => Some(QueueGroup::AsksToRun),
             (BlockState::Finished | BlockState::Failed, ReadDecision::Undecided) => {
                 Some(QueueGroup::WaitsForRead)
             }
@@ -134,7 +134,7 @@ impl QueueGroup {
             (BlockState::Finished | BlockState::Failed | BlockState::Rejected, _) => {
                 Some(QueueGroup::Ran)
             }
-            (BlockState::Saved | BlockState::Deleted, _) => None,
+            (BlockState::Deleted, _) => None,
         }
     }
 
@@ -316,6 +316,7 @@ mod tests {
             (Failed, Released),
             (Failed, Hidden),
             (Rejected, Undecided),
+            (Saved, Undecided),
         ]
         .map(|(state, read)| QueueGroup::of(&agents_block("b", state, read)));
 
@@ -332,6 +333,7 @@ mod tests {
                 Some(QueueGroup::Ran),
                 Some(QueueGroup::Ran),
                 Some(QueueGroup::Ran),
+                Some(QueueGroup::AsksToRun),
             ]
         );
     }
