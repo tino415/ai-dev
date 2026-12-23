@@ -386,7 +386,7 @@ async fn wait_for_the_block_to_run(core: &Core, id: &str) {
 async fn the_page_of_a_running_block_says_while_a_question_waits_in_its_session() {
     const QUESTION_LINE: &str = "<div class=\"why question\">A program in this session asks a question: open the terminal to answer.</div>";
     let server = server_with_a_running_shell().await;
-    let block = server.core.add_my_block("sh", "sleep 30", "", "").unwrap();
+    let block = propose(&server.core, "asker", "sleep 30");
     server.core.approve_run(&block.id, None, None).unwrap();
     wait_for_the_block_to_run(&server.core, &block.id).await;
     let path = format!("/b/{}", block.id);
