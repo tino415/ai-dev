@@ -1353,7 +1353,7 @@ impl Core {
         }
         self.touch(&def.name);
         let deadline = session
-            .settings
+            .def
             .block_timeout_secs
             .and_then(|secs| Some((secs, Instant::now().checked_add(Duration::from_secs(secs))?)));
         let mut next_liveness_check = Instant::now() + LIVENESS_CHECK;
@@ -2416,7 +2416,27 @@ fn settings_kept_for_the_folders(persisted: &mut Persisted, sessions_dir: &Path)
     }
     let folders = sessions::folder_names(sessions_dir);
     persisted.settings.retain(|name, _| folders.contains(name));
+    for (name, settings) in &mut persisted.settings {
+        move_block_seconds_into_the_folder(sessions_dir, name, settings);
+    }
     had_old_sessions || persisted.settings != before
+}
+
+fn move_block_seconds_into_the_folder(
+    sessions_dir: &Path,
+    name: &str,
+    settings: &mut SessionSettings,
+) {
+    let Some(limit) = settings.block_timeout_kept_in_the_state_file else {
+        return;
+    };
+    let already_there = limit == Some(DEFAULT_BLOCK_TIMEOUT_SECS)
+        || sessions::has_block_seconds(sessions_dir, name);
+    if !already_there && let Err(error) = sessions::write_block_seconds(sessions_dir, name, limit) {
+        tracing::error!("{error}");
+        return;
+    }
+    settings.block_timeout_kept_in_the_state_file = None;
 }
 
 pub struct ListedSession {

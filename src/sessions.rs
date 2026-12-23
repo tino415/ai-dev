@@ -4,11 +4,13 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::core::{Result, valid_name};
-use crate::model::{Preset, SessionDef};
+use crate::model::{DEFAULT_BLOCK_TIMEOUT_SECS, Preset, SessionDef};
 
 pub const TYPE: &str = "type";
 pub const START: &str = "start";
 pub const SETUP: &str = "setup";
+pub const BLOCK_SECONDS: &str = "block_seconds";
+const NO_LIMIT: &str = "none";
 
 pub struct Folder {
     pub name: String,
@@ -85,12 +87,33 @@ pub fn read(root: &Path, name: &str) -> std::result::Result<SessionDef, String> 
     };
     let start = read_file(&folder, name, START)?.unwrap_or_default();
     let setup = read_file(&folder, name, SETUP)?.unwrap_or_default();
+    let block_timeout_secs = match read_file(&folder, name, BLOCK_SECONDS)? {
+        None => Some(DEFAULT_BLOCK_TIMEOUT_SECS),
+        Some(text) => limit_in(text.trim()).ok_or_else(|| {
+            format!(
+                "sessions/{name}/{BLOCK_SECONDS} says “{}”, not a whole number above 0 or {NO_LIMIT}",
+                text.trim()
+            )
+        })?,
+    };
     Ok(SessionDef {
         name: name.to_string(),
         preset,
         start_command: start.trim_end_matches('\n').to_string(),
         setup_commands: setup_lines(&setup),
+        block_timeout_secs,
     })
+}
+
+fn limit_in(word: &str) -> Option<Option<u64>> {
+    match word {
+        NO_LIMIT => Some(None),
+        seconds => whole_seconds_above_zero(seconds).map(Some),
+    }
+}
+
+pub fn whole_seconds_above_zero(text: &str) -> Option<u64> {
+    text.parse().ok().filter(|seconds| *seconds > 0)
 }
 
 pub fn setup_lines(text: &str) -> Vec<String> {
@@ -108,7 +131,11 @@ pub fn create(root: &Path, def: &SessionDef) -> Result<()> {
     })?;
     let written = files_of(def)
         .into_iter()
-        .try_for_each(|(file, text)| write_file(&folder, &def.name, file, &text));
+        .try_for_each(|(file, text)| write_file(&folder, &def.name, file, &text))
+        .and_then(|()| match def.block_timeout_secs {
+            Some(DEFAULT_BLOCK_TIMEOUT_SECS) => Ok(()),
+            limit => write_block_seconds(root, &def.name, limit),
+        });
     if written.is_err() {
         let _ = fs::remove_dir_all(&folder);
     }
@@ -128,7 +155,24 @@ pub fn write_changed(root: &Path, def: &SessionDef) -> Result<()> {
             write_file(&folder, &def.name, file, &text)?;
         }
     }
-    Ok(())
+    if on_disk.is_some_and(|old| old.block_timeout_secs == def.block_timeout_secs) {
+        return Ok(());
+    }
+    write_block_seconds(root, &def.name, def.block_timeout_secs)
+}
+
+pub fn has_block_seconds(root: &Path, name: &str) -> bool {
+    root.join(name).join(BLOCK_SECONDS).exists()
+}
+
+pub fn write_block_seconds(root: &Path, name: &str, limit: Option<u64>) -> Result<()> {
+    let word = limit.map_or(NO_LIMIT.to_string(), |seconds| seconds.to_string());
+    replace_file(
+        &root.join(name),
+        name,
+        BLOCK_SECONDS,
+        &with_final_newline(&word),
+    )
 }
 
 pub fn remove(root: &Path, name: &str) -> Result<()> {
@@ -170,6 +214,13 @@ fn write_file(folder: &Path, name: &str, file: &str, text: &str) -> Result<()> {
     fs::write(folder.join(file), text).map_err(|e| format!("sessions/{name}/{file}: {e}"))
 }
 
+fn replace_file(folder: &Path, name: &str, file: &str, text: &str) -> Result<()> {
+    let whole_or_not_at_all = format!(".{file}.tmp");
+    write_file(folder, name, &whole_or_not_at_all, text)?;
+    fs::rename(folder.join(whole_or_not_at_all), folder.join(file))
+        .map_err(|e| format!("sessions/{name}/{file}: {e}"))
+}
+
 pub struct Entries {
     pub files: Vec<PathBuf>,
     pub groups: Vec<PathBuf>,
@@ -202,8 +253,11 @@ pub fn entries(folder: &Path) -> Entries {
 }
 
 fn is_session_file(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| [TYPE, START, SETUP].map(OsStr::new).contains(&name))
+    path.file_name().is_some_and(|name| {
+        [TYPE, START, SETUP, BLOCK_SECONDS]
+            .map(OsStr::new)
+            .contains(&name)
+    })
 }
 
 pub fn button_files(group: &Path) -> Vec<PathBuf> {

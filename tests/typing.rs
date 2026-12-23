@@ -55,7 +55,7 @@ async fn an_enter_that_reaches_a_busy_session_late_adds_no_blank_line_to_the_out
     let server = TmuxServer(format!("aidev-test-{}", short_id()));
     let core = Core::open(dir.path(), "http://localhost:7471", &server.0).unwrap();
     let mut def = Session::from_preset("sh", Preset::Bash, "bash --norc", &[]);
-    def.settings.block_timeout_secs = Some(20);
+    def.def.block_timeout_secs = Some(20);
     core.save_session(def).unwrap();
     core.start_session("sh").await.unwrap();
 
