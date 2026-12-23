@@ -198,11 +198,21 @@ impl Ui {
             &format!("!!document.querySelector({selector:?})"),
         )
         .await;
+        self.scroll_clear_of_the_bottom_menu(selector).await;
         self.page
             .find_element(selector)
             .await
             .unwrap()
             .click()
+            .await
+            .unwrap();
+    }
+
+    async fn scroll_clear_of_the_bottom_menu(&self, selector: &str) {
+        self.page
+            .evaluate(format!(
+                "document.querySelector({selector:?}).scrollIntoView({{block: 'center'}})"
+            ))
             .await
             .unwrap();
     }
@@ -303,6 +313,10 @@ impl Ui {
 
     async fn screenshot(&self, server: &Server, screen: &str) {
         self.screenshot_at(server, screen, 1280, 900).await;
+    }
+
+    async fn screenshot_on_a_phone(&self, server: &Server, screen: &str) {
+        self.screenshot_at(server, screen, 390, 844).await;
     }
 
     async fn screenshot_at(&self, server: &Server, screen: &str, width: i64, height: i64) {
@@ -484,7 +498,7 @@ impl Agent {
 }
 
 async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.submit("#new form[action=\"/sessions\"]", &[("name", name)])
         .await;
     ui.click(&format!("form[action=\"/sessions/{name}/start\"] button"))
@@ -528,7 +542,7 @@ async fn create_session_with_commands(
     name: &str,
     commands: &Commands<'_>,
 ) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.fill("#new [name=name]", name).await;
     ui.fill("#new [name=preset]", commands.preset).await;
     ui.fill("#new [name=start_command]", commands.start).await;
@@ -572,7 +586,7 @@ async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start()
     let start = format!("cd {}", dir.display());
     let form = settings_form("sh");
     assert_eq!(
-        ui.text(&format!("{form} .commands .policy")).await,
+        ui.text(&format!("{form} .fmsg")).await,
         "start and setup apply on the next start"
     );
 
@@ -586,7 +600,7 @@ async fn a_saved_start_and_setup_show_after_a_reload_and_run_on_the_next_start()
     let _: bool = ui.eval("window.neverReloaded = true").await;
     ui.click(&format!("{form} button")).await;
     wait_for_the_page_to_reload(&ui, "the settings saved").await;
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/sessions/sh")).await;
 
     assert_eq!(
         saved_commands(&ui, "sh").await,
@@ -618,14 +632,13 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
     };
     create_session_with_commands(&ui, &server, "sh", &commands).await;
 
-    ui.click("form[method=get]:has(input[value=sh]) button")
-        .await;
+    ui.click("a[href=\"/new-session?copy=sh\"]").await;
     ui.wait_until("the copy opened", "location.search === '?copy=sh'")
         .await;
 
     let at: String = ui.eval("location.pathname + location.search").await;
-    assert_eq!(at, "/sessions?copy=sh");
-    assert_eq!(ui.text("#new .policy").await, "copy of sh");
+    assert_eq!(at, "/new-session?copy=sh");
+    assert_eq!(ui.text("#new .copy-of").await, "copy of sh");
     assert_eq!(ui.value("#new [name=name]").await, "");
     let focused: String = ui.eval("document.activeElement.name ?? ''").await;
     assert_eq!(focused, "name");
@@ -636,20 +649,18 @@ async fn copy_fills_new_session_from_a_session_and_creates_its_twin() {
     ui.type_into("#new [name=name]", "sh2").await;
     ui.click("#new button").await;
     ui.wait_until(
-        "sh2 is listed",
+        "the page of sh2 opened",
         &format!("document.querySelector('{}')", settings_form("sh2")),
     )
     .await;
 
+    let at: String = ui.eval("location.pathname").await;
+    assert_eq!(at, "/sessions/sh2");
     assert_eq!(
         saved_commands(&ui, "sh2").await,
         (commands.start.to_string(), commands.setup.to_string())
     );
-    assert_eq!(
-        ui.text(".session:has(form[action=\"/sessions/sh2/settings\"]) .kind")
-            .await,
-        "psql"
-    );
+    assert_eq!(ui.text(".shead .kind").await, "psql");
 }
 
 #[tokio::test]
@@ -670,7 +681,7 @@ async fn a_settings_post_without_start_and_setup_keeps_both() {
         "run_policy=auto&read_policy=auto&idle_minutes=30",
     )
     .await;
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/sessions/sh")).await;
 
     assert_eq!(
         ui.value(&format!("{} [name=run_policy]", settings_form("sh")))
@@ -691,9 +702,22 @@ async fn screenshots_of_sessions() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (server, ui) = signed_in().await;
     create_bash_session(&ui, &server, "sh").await;
+    create_prod_iex_session(&ui, &server).await;
+    a_session_that_cannot_start(&server, "k8s");
+    ui.open(&server.url("/sessions")).await;
+    ui.screenshot(&server, "sessions").await;
+
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    ui.click("a[href=\"/new-session?copy=prod-iex\"]").await;
+    ui.wait_until("the copy opened", "location.search === '?copy=prod-iex'")
+        .await;
+    ui.screenshot(&server, "new-session-copy").await;
+}
+
+async fn create_prod_iex_session(ui: &Ui, server: &Server) {
     create_session_with_commands(
-        &ui,
-        &server,
+        ui,
+        server,
         "prod-iex",
         &Commands {
             preset: "iex",
@@ -702,18 +726,74 @@ async fn screenshots_of_sessions() {
         },
     )
     .await;
+}
 
-    let k8s = server.dir.path().join("sessions/k8s");
-    std::fs::create_dir_all(&k8s).unwrap();
-    std::fs::write(k8s.join("type"), "zsh\n").unwrap();
-    ui.open(&server.url("/sessions")).await;
-    ui.screenshot(&server, "sessions").await;
+fn a_session_that_cannot_start(server: &Server, name: &str) {
+    let folder = server.dir.path().join("sessions").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("type"), "zsh\n").unwrap();
+}
 
-    ui.click("form[method=get]:has(input[value=prod-iex]) button")
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_prod_iex_session(&ui, &server).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    ui.screenshot_on_a_phone(&server, "session-page").await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page_running() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/sh")).await;
+    ui.screenshot_on_a_phone(&server, "session-page-running")
         .await;
-    ui.wait_until("the copy opened", "location.search === '?copy=prod-iex'")
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_session_page_refused() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_prod_iex_session(&ui, &server).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/sessions/prod-iex")).await;
+    let form = settings_form("prod-iex");
+    ui.fill(&format!("{form} [name=block_seconds]"), "abc")
         .await;
-    ui.screenshot(&server, "sessions-copy").await;
+    ui.click(&format!("{form} button")).await;
+    ui.wait_until(
+        "the refused field",
+        "document.querySelector('#block_seconds_refused')",
+    )
+    .await;
+    ui.screenshot_on_a_phone(&server, "session-page-refused")
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_new_session() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/new-session")).await;
+    ui.screenshot_on_a_phone(&server, "new-session").await;
 }
 
 #[tokio::test]
@@ -1385,7 +1465,7 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
 }
 
 #[tokio::test]
-async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_block() {
+async fn run_and_let_read_is_absent_under_an_auto_read_policy() {
     let _one = ONE_BROWSER_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1408,23 +1488,6 @@ async fn run_and_let_read_is_absent_under_an_auto_read_policy_and_on_my_own_bloc
         ))
         .await
     );
-    ui.open(&server.url("/new")).await;
-    ui.click("#composer textarea").await;
-    ui.type_into("#composer textarea", "echo mine").await;
-    ui.click("#composer button.ok").await;
-    ui.wait_until(
-        "my block waits for the stopped session",
-        "document.querySelector('.block.me .stopped')",
-    )
-    .await;
-
-    let on_my_block: bool = ui
-        .eval(&format!(
-            "!!document.querySelector('.block.me {RUN_AND_LET_READ}')"
-        ))
-        .await;
-    assert!(!on_my_block);
-
     open_detail(&ui, &server, &id).await;
     ui.post_from_the_page(
         "/sessions/sh/settings",
@@ -1992,9 +2055,28 @@ async fn screenshots_of_blocks_and_detail() {
     .await;
     ui.screenshot(&server, "block-released").await;
     ui.open(&server.url("/")).await;
-    ui.screenshot(&server, "blocks").await;
-    ui.open(&server.url("/new")).await;
-    ui.screenshot(&server, "new").await;
+    ui.screenshot(&server, "queue").await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_menu_more() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/")).await;
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until(
+        "the More sheet opened",
+        "!document.querySelector('.scrim').hidden",
+    )
+    .await;
+    ui.screenshot_on_a_phone(&server, "menu-more").await;
 }
 
 async fn blocks_and_a_button_to_find(ui: &Ui, server: &Server, agent: &Agent) -> String {
@@ -2091,6 +2173,7 @@ async fn find_in_the_nav_picks_a_button_and_lands_on_its_place_on_buttons() {
     let (server, ui) = signed_in().await;
     let agent = Agent::of(&server);
     blocks_and_a_button_to_find(&ui, &server, &agent).await;
+    on_a_desktop(&ui).await;
     ui.open(&server.url("/sessions")).await;
 
     ui.click("header nav a.finder").await;
@@ -2116,6 +2199,7 @@ async fn find_lands_on_a_button_without_a_group_whose_run_leads_back_to_buttons(
         "# Counts down\nfor n in 3 2 1; do echo $n; sleep 0.3; done; echo liftoff\n",
     )
     .unwrap();
+    on_a_desktop(&ui).await;
     ui.open(&server.url("/sessions")).await;
 
     ui.click("header nav a.finder").await;
@@ -2169,7 +2253,7 @@ async fn screenshots_of_finder() {
 }
 
 async fn open_stopped_button(ui: &Ui, server: &Server) {
-    ui.open(&server.url("/sessions")).await;
+    ui.open(&server.url("/new-session")).await;
     ui.submit("#new form[action=\"/sessions\"]", &[("name", "sh")])
         .await;
     ui.wait_until(
@@ -3301,4 +3385,137 @@ async fn two_thousand_lines_of_output_scroll_in_a_box_that_keeps_the_decision_in
         output_bottom_to_decision < 100.0,
         "Let agent read sits {output_bottom_to_decision}px below the output"
     );
+}
+
+async fn on_a_desktop(ui: &Ui) {
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(1280, 900, 1.0, false))
+        .await
+        .unwrap();
+}
+
+async fn on_a_phone(ui: &Ui) {
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(390, 844, 2.0, true))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn on_a_phone_more_opens_a_sheet_with_profiles_and_sign_out_that_escape_and_the_scrim_close()
+{
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+    let sheet_shows = "getComputedStyle(document.querySelector('.tabbar .sheet')).display !== 'none' \
+         && !document.querySelector('.scrim').hidden";
+    let sheet_hidden = "getComputedStyle(document.querySelector('.tabbar .sheet')).display === 'none' \
+         && document.querySelector('.scrim').hidden";
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until("the More sheet opened", sheet_shows).await;
+    assert_eq!(
+        ui.text(".tabbar .sheet")
+            .await
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["Profiles", "Sign", "out"]
+    );
+    ui.press(".tabbar .more > button.tab", "Escape").await;
+    ui.wait_until("Escape closed the More sheet", sheet_hidden)
+        .await;
+
+    ui.click(".tabbar .more > button.tab").await;
+    ui.wait_until("the More sheet opened again", sheet_shows)
+        .await;
+    ui.eval::<bool>("(document.querySelector('.scrim').click(), true)")
+        .await;
+    ui.wait_until("the scrim closed the More sheet", sheet_hidden)
+        .await;
+}
+
+#[tokio::test]
+async fn on_a_phone_the_find_tab_opens_the_finder() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+
+    ui.click(".tabbar a.tab[href='#find']").await;
+
+    ui.wait_until(
+        "the finder opened with its field focused",
+        "document.activeElement === document.querySelector('#finder input')",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_pressed_button_of_a_plain_form_shows_a_spinner_and_its_working_word_and_the_bar_at_the_top()
+ {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    ui.open(&server.url("/profiles")).await;
+
+    let pressed: Value = ui
+        .eval(
+            "(() => { addEventListener('submit', (event) => event.preventDefault()); \
+             const form = document.querySelector('form[action=\"/profiles\"]'); \
+             form.querySelector('[name=name]').value = 'prod'; \
+             const button = form.querySelector('button'); \
+             form.requestSubmit(button); \
+             return { label: button.innerHTML, disabled: button.disabled, \
+                      navigating: document.documentElement.classList.contains('is-navigating') }; })()",
+        )
+        .await;
+
+    assert_eq!(
+        pressed,
+        serde_json::json!({
+            "label": "<span class=\"spin\"></span>Creating…",
+            "disabled": true,
+            "navigating": true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn ran_starts_folded_on_a_phone_and_a_group_unfolded_stays_open_after_the_list_is_redrawn() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    ui.open(&server.url("/buttons")).await;
+    let redraw = "(() => { \
+         const groups = '<div id=\"groups\"><details class=\"grp\" data-group=\"asks\" open><summary>Asks to run</summary></details>\
+<details class=\"grp\" data-group=\"ran\" open><summary>Ran</summary></details></div>'; \
+         if (!document.getElementById('groups')) document.querySelector('main').insertAdjacentHTML('beforeend', '<div id=\"groups\"></div>'); \
+         htmx.swap('#groups', groups, { swapStyle: 'outerHTML' }); return true; })()";
+    let ran = "document.querySelector('details.grp[data-group=ran]')";
+
+    ui.eval::<bool>(redraw).await;
+    ui.wait_until(
+        "Ran folded and Asks to run open",
+        &format!(
+            "{ran}.open === false && document.querySelector('details.grp[data-group=asks]').open"
+        ),
+    )
+    .await;
+
+    ui.click("details.grp[data-group=ran] > summary").await;
+    ui.wait_until("Ran unfolded", &format!("{ran}.open")).await;
+    ui.eval::<bool>(redraw).await;
+    ui.wait_until(
+        "Ran stays open after the redraw",
+        &format!("{ran}.open === true"),
+    )
+    .await;
 }

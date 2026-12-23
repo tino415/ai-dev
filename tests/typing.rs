@@ -60,11 +60,15 @@ async fn an_enter_that_reaches_a_busy_session_late_adds_no_blank_line_to_the_out
     core.start_session("sh").await.unwrap();
 
     let block = core
-        .add_my_block(
+        .propose_block(
             "sh",
             "sleep 0.05; echo one && sleep 0.5 && echo two",
-            "",
-            "",
+            "agent-a",
+            &ai_dev::core::Explanation {
+                name: "one-then-two",
+                description: "Prints one, then two.",
+                why: "to see the output",
+            },
         )
         .unwrap();
     core.approve_run(&block.id, None, None).unwrap();

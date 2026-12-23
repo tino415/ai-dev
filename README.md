@@ -6,7 +6,7 @@ you approve the run in the web UI, and you decide whether the agent may read the
 Sessions are tmux sessions on a private tmux server (`tmux -L ai-dev`), so you can attach from a terminal.
 A block ends at a unique marker the tool types after your code; the typed marker never contains
 itself, so the terminal echo cannot end a block early. A block that shows no marker within its session's
-block seconds (120 by default, set on the Sessions page) fails; with block seconds empty it runs until its
+block seconds (120 by default, set on the session's page) fails; with block seconds empty it runs until its
 marker, an Interrupt, or the end of its session.
 
 ## Run
@@ -39,14 +39,26 @@ A saved session is the folder `$AI_DEV_HOME/sessions/<name>/`, read again each t
 - `start` holds the start command; missing or empty, the session runs your login shell
 - `setup` holds one setup command per line, typed after the start command
 
-Create on the Sessions page writes the three files, Save writes `start` and `setup` when their text changed, and
-Delete removes the folder with its buttons. Make `sessions/` a link into a Git checkout to keep sessions there; a
-folder added by Git shows up on the next page load. A change to the files reaches a running session at its next
-start. A folder with no `type`, another word in it, a name outside a-z, 0-9, `-` and `_`, or a file ai-dev cannot
-read is listed with its reason and can only be deleted.
+The Sessions page lists them under their count and a `+ New session` link, with nothing to edit: a row shows the
+state, the name, the type, the run and read policies and one action, start, or stop and `Terminal ↗`.
+With no session it says so and links to New session.
+
+The name opens the session's page, `/sessions/<name>`: its state and policies, the `tmux attach` line and
+`Terminal ↗` while it runs, its folder and buttons, start or stop, the settings with Save, copy and, set apart,
+delete. Save writes `start` and `setup` when their text changed and delete removes the folder with its buttons.
+Save, start and stop return to the session's page and delete to the list. A block seconds value that is not a
+whole number above 0 is not saved: the page comes back with what you typed and the rule under the field.
+
+New session, `/new-session`, holds the form; Create writes the three files and opens the new session's page. Copy
+opens it filled in with the session's type, start and setup, so only the name is left to type.
+
+Make `sessions/` a link into a Git checkout to keep sessions there; a folder added by Git shows up on the next page
+load. A change to the files reaches a running session at its next start. A folder with no `type`, another word in
+it, a name outside a-z, 0-9, `-` and `_`, or a file ai-dev cannot read is listed with its reason and no action, and
+its page offers only delete.
 
 Run and read policies, idle minutes, block seconds and the profile are never in the folder: ai-dev keeps them in
-`state.json` by session name. A new folder asks to run and to read until you change it on the Sessions page, so a
+`state.json` by session name. A new folder asks to run and to read until you change it on the session's page, so a
 merged folder never runs blocks on its own. At start ai-dev drops the settings of a name with no folder.
 
 ## Agents
@@ -63,12 +75,20 @@ A block that ran gives `columns`, the width of the terminal it ran in, so a line
 and `owner_typed_into_the_terminal` when you typed into it while it ran.
 `rerun_block(agent, name, why)` asks for a fresh run and read decision.
 
-## Blocks
+## Queue
 
-Open a row to see its script, actions and output at `/b/<id>`. On wide screens the list stays beside it.
-Use the session chips to narrow the list or choose **+ New block** to write your own.
+Queue holds the blocks agents propose, grouped by state, the groups that need you first:
 
-Blocks shows the latest 100 blocks, newest first. Names use up to 40 lowercase letters, digits,
+- Asks to run: proposed blocks, and blocks an agent asks to run again
+- Waits for read: blocks that ran and wait for Let agent read or Keep hidden
+- Running: queued and running blocks
+- Ran: blocks whose read is decided, a failed one marked failed, and rejected blocks
+
+Each group shows its count and folds, and an empty group is not drawn. A row names its state only where its group
+does not: asks to run again, failed, kept hidden or rejected. Open a row to see its script, actions and output at
+`/b/<id>`. On wide screens the list stays beside it. Use the session chips to narrow the list.
+
+Queue keeps the latest 100 blocks, newest first in each group. Names use up to 40 lowercase letters, digits,
 hyphens or underscores. Rejecting a block frees its name. Run again moves a block to the top.
 A session can approve runs and reads automatically. Otherwise use Run and then Let agent read,
 or Run and let read to release the result as soon as the command ends. Run opens the session's terminal page
@@ -84,8 +104,8 @@ comes first. Enter or a tap opens the block's page, or the button's place on But
 
 Scripts are coloured by their session's type: bash as shell, iex as Elixir, psql and mysql as SQL.
 Keywords, strings, numbers and comments each get a colour, and `{{name}}` variables keep their mark.
-A block whose session is gone stays plain, and output is never coloured. A proposed or
-saved script shows coloured; Edit swaps in a text field, and Run sends whatever the field holds.
+A block whose session is gone stays plain, and output is never coloured. A proposed
+script shows coloured; Edit swaps in a text field, and Run sends whatever the field holds.
 
 ## Folds
 
@@ -150,7 +170,7 @@ After an interrupt the end marker is typed again in every session.
 
 ## Terminal
 
-A running session's `Terminal ↗` link, in Blocks and on the Sessions page, opens `/sessions/<name>/terminal`
+A running session's `Terminal ↗` link, in Queue and on the Sessions page, opens `/sessions/<name>/terminal`
 in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`. While a block or a button runs,
 the line under the name says so, such as `Block sign-release is running here: what you type goes into its output.`,
 and its Interrupt sends Ctrl-C.

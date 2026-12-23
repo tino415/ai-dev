@@ -135,17 +135,6 @@ impl Server {
         set_cookie.split(';').next().unwrap().to_string()
     }
 
-    async fn add_my_block(&self, cookie: &str, form: &[(&str, &str)]) -> reqwest::Response {
-        self.client
-            .post(format!("{}/new", self.base))
-            .header("cookie", cookie)
-            .header("hx-request", "true")
-            .form(form)
-            .send()
-            .await
-            .unwrap()
-    }
-
     async fn blocks_page(&self, cookie: &str, path: &str) -> String {
         self.client
             .get(format!("{}{path}", self.base))
@@ -178,7 +167,6 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
         "/b/x/hide",
         "/b/x/delete",
         "/b/x/interrupt",
-        "/new",
         "/buttons/sh/tools/check/run",
         "/buttons/sh/tools/check/start-and-run",
         "/buttons/sh/tools/check/cancel-start",
@@ -289,23 +277,6 @@ async fn read_block_returns_the_output_only_after_let_agent_read() {
         released["output"]["text"].as_str().unwrap().trim(),
         "load-42"
     );
-}
-
-#[tokio::test]
-async fn a_one_off_block_i_wrote_reads_as_removed_to_an_agent() {
-    let s = server().await;
-    s.core
-        .save_session(Session::from_preset("sh", Preset::Bash, "", &[]))
-        .unwrap();
-    s.core
-        .add_my_block("sh", "psql postgres://admin:pw@db", "load", "")
-        .unwrap();
-    let [_, read, _] = one_off_calls();
-
-    let reply = Server::tool_text(&s.call_tool(Some(&s.static_token), read.0, read.1).await.1);
-
-    assert_eq!(reply["state"], "removed", "{reply}");
-    assert!(!reply.to_string().contains("admin:pw"), "{reply}");
 }
 
 #[tokio::test]
@@ -420,40 +391,6 @@ async fn with_a_session(s: &Server) {
 }
 
 #[tokio::test]
-async fn a_block_of_mine_posted_with_a_name_and_a_description_shows_both_on_the_page() {
-    let s = server().await;
-    with_a_session(&s).await;
-    let cookie = s.signed_in_cookie();
-
-    let posted = s
-        .add_my_block(
-            &cookie,
-            &[
-                ("session", "sh"),
-                ("code", "df -h /data"),
-                ("name", "data-disk"),
-                ("description", "Free space on the data volume."),
-            ],
-        )
-        .await;
-
-    assert_eq!(posted.status(), 200);
-    let page = s
-        .blocks_page(&cookie, posted.headers()["hx-redirect"].to_str().unwrap())
-        .await;
-    assert!(
-        page.contains(
-            "<div class=\"bhead\"><b class=\"bname\">data-disk</b><span class=\"who\">me</span>"
-        ),
-        "{page}"
-    );
-    assert!(
-        page.contains("<div class=\"what\">Free space on the data volume.</div>"),
-        "{page}"
-    );
-}
-
-#[tokio::test]
 async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     let s = server().await;
     with_a_session(&s).await;
@@ -479,24 +416,6 @@ async fn a_proposed_block_has_no_fold_of_its_script_nor_of_itself() {
     assert!(block.contains(">ls</textarea>"), "{block}");
     assert!(!block.contains("<details"), "{block}");
     assert!(!block.contains("bfold"), "{block}");
-}
-
-#[tokio::test]
-async fn a_block_of_mine_posted_under_a_taken_name_adds_no_block() {
-    let s = server().await;
-    with_a_session(&s).await;
-    let cookie = s.signed_in_cookie();
-    let form = [("session", "sh"), ("code", "uptime"), ("name", "load")];
-    s.add_my_block(&cookie, &form).await;
-
-    let refused = s.add_my_block(&cookie, &form).await;
-
-    assert_eq!(refused.status(), 400);
-    assert_eq!(
-        refused.text().await.unwrap(),
-        "name load is taken by a kept block; pick another"
-    );
-    assert_eq!(s.core.one_off_blocks_oldest_first().len(), 1);
 }
 
 #[tokio::test]
@@ -698,19 +617,12 @@ async fn the_list_filters_by_session_and_only_the_selected_script_opens() {
         .save_session(Session::from_preset("dev", Preset::Bash, "", &[]))
         .unwrap();
     let cookie = s.signed_in_cookie();
-    let first = s
-        .core
-        .add_my_block("sh", "echo selected", "first", "")
-        .unwrap();
-    s.core
-        .add_my_block("dev", "echo private", "other", "")
-        .unwrap();
-    s.core
-        .add_my_block("sh", "echo label\necho body", "", "")
-        .unwrap();
+    let first = s.propose("first", "echo selected");
+    s.propose_in("dev", "other", "echo private");
+    s.propose("label", "echo label\necho body");
     let list = s.blocks_page(&cookie, "/?session=sh").await;
     assert!(list.contains(">first</b>"));
-    assert!(list.contains(">echo label</b>"));
+    assert!(list.contains(">label</b>"));
     assert!(!list.contains("echo body"));
     assert!(!list.contains(">other</b>"));
     assert!(!list.contains("echo selected"));
@@ -905,6 +817,7 @@ async fn a_session_created_on_the_page_is_a_folder_holding_its_type_start_and_se
     let s = server().await;
     let created = s.post_form("/sessions", &PROD_DB).await;
     assert_eq!(created.status().as_u16(), 303);
+    assert_eq!(created.headers()["location"], "/sessions/prod-db");
     let read = |file| std::fs::read_to_string(s.session_file("prod-db", file)).unwrap();
     assert_eq!(read("type"), "psql\n");
     assert_eq!(read("start"), "psql service=prod-ro\n");
@@ -943,6 +856,7 @@ async fn saving_only_a_policy_leaves_the_session_files_untouched() {
         )
         .await;
     assert_eq!(saved.status().as_u16(), 303);
+    assert_eq!(saved.headers()["location"], "/sessions/prod-db");
     assert_eq!(["type", "start", "setup"].map(modified), before);
     assert_eq!(
         s.core.session("prod-db").unwrap().settings.run_policy,
@@ -959,13 +873,19 @@ async fn deleting_a_session_asks_with_its_button_count_and_removes_its_folder() 
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join(name), "select 1;").unwrap();
     }
-    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+    let page = s
+        .blocks_page(&s.signed_in_cookie(), "/sessions/prod-db")
+        .await;
     assert!(page.contains("files in sessions/prod-db/ · 2 groups, 2 buttons"));
+    assert!(page.contains(
+        "<div class=\"danger\"><span>Delete prod-db? This removes sessions/prod-db/ with its 2 buttons.</span>"
+    ));
     assert!(page.contains(
         "hx-confirm=\"Delete prod-db? This removes sessions/prod-db/ with its 2 buttons.\""
     ));
     let deleted = s.post_form("/sessions/prod-db/delete", &[]).await;
     assert_eq!(deleted.status().as_u16(), 303);
+    assert_eq!(deleted.headers()["location"], "/sessions");
     assert!(!s._dir.path().join("sessions/prod-db").exists());
     assert!(s.core.session("prod-db").is_none());
 }
@@ -985,10 +905,10 @@ async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_wi
     }
     std::fs::write(folder.join("bad name"), "echo no\n").unwrap();
 
-    let sessions = s.blocks_page(&cookie, "/sessions").await;
+    let sessions = s.blocks_page(&cookie, "/sessions/dev").await;
     assert!(sessions.contains("files in sessions/dev/ · 18 buttons"));
     std::fs::remove_file(folder.join("bad name")).unwrap();
-    let sessions = s.blocks_page(&cookie, "/sessions").await;
+    let sessions = s.blocks_page(&cookie, "/sessions/dev").await;
     assert!(sessions.contains("files in sessions/dev/ · 17 buttons"));
     assert!(
         sessions
@@ -996,7 +916,7 @@ async fn seventeen_scripts_beside_the_session_files_are_counted_found_and_run_wi
     );
 
     let page = s.blocks_page(&cookie, "/buttons").await;
-    assert!(!page.contains("<h3>"));
+    assert!(!page.contains("<h3"));
     let rows: Value = s
         .client
         .get(format!("{}/find", s.base))
@@ -1112,12 +1032,19 @@ async fn a_folder_whose_type_is_not_one_of_the_four_is_listed_with_its_reason_an
     std::fs::create_dir_all(s._dir.path().join("sessions/k8s")).unwrap();
     std::fs::write(s.session_file("k8s", "type"), "zsh\n").unwrap();
     let reason = "sessions/k8s/type says “zsh”, not bash, iex, psql or mysql";
-    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
-    assert!(page.contains("<b>k8s</b> <span class=\"kind\">cannot start</span>"));
-    assert!(page.contains(reason));
+    let list = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+    assert!(list.contains(&format!(
+        "<div class=\"sess bad\"><div class=\"srow short\"><span class=\"st s-bad\">error</span>\
+<span class=\"nm\"><a href=\"/sessions/k8s\">k8s</a></span><span class=\"kind\">cannot start</span>\
+<span class=\"info err\">{reason}</span></div></div>"
+    )));
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions/k8s").await;
+    assert!(page.contains(&format!("<div class=\"l2 err\">{reason}</div>")));
     assert!(page.contains("hx-post=\"/sessions/k8s/delete\""));
-    assert!(!page.contains("/sessions/k8s/start"));
-    assert!(!page.contains("/sessions/k8s/settings"));
+    for shown in [&list, &page] {
+        assert!(!shown.contains("/sessions/k8s/start"));
+        assert!(!shown.contains("/sessions/k8s/settings"));
+    }
     let started = s.post_form("/sessions/k8s/start", &[]).await;
     assert_eq!(
         started.text().await.unwrap(),
@@ -1137,19 +1064,12 @@ async fn a_folder_whose_type_is_not_one_of_the_four_is_listed_with_its_reason_an
 }
 
 #[tokio::test]
-async fn find_lists_named_blocks_newest_first_then_buttons_and_leaves_out_unnamed_blocks() {
+async fn find_lists_blocks_newest_first_then_buttons() {
     let s = server().await;
     with_a_session(&s).await;
     let cookie = s.signed_in_cookie();
-    for (name, code) in [("pin-status", "git log -1"), ("", "uptime"), ("pods", "ls")] {
-        let posted = s
-            .add_my_block(
-                &cookie,
-                &[("session", "sh"), ("code", code), ("name", name)],
-            )
-            .await;
-        assert_eq!(posted.status(), 200);
-    }
+    s.propose("pin-status", "git log -1");
+    s.propose("pods", "ls");
     let buttons = s.session_file("sh", "greetings");
     std::fs::create_dir_all(&buttons).unwrap();
     std::fs::write(buttons.join("hello.sh"), "echo hello\n").unwrap();
@@ -1339,17 +1259,13 @@ async fn tablet_button_takes_an_interrupt_only_for_the_running_script() {
     let page = s.get_page(BUTTON).await;
     assert_eq!(page.status(), 200);
     assert!(page.text().await.unwrap().contains(&interrupt));
-    let other = s
-        .core
-        .add_my_block("sh", "echo other", "check", "")
-        .unwrap();
+    let other = s.propose("check", "echo other");
     assert!(
         s.post_from_button_page(&format!("{BUTTON}/{}/interrupt", other.id), "")
             .await
             .status()
             .is_client_error()
     );
-    assert!(s.core.agents_block_named("check").is_none());
     s.post_from_button_page(&interrupt, "")
         .await
         .error_for_status()
@@ -1447,7 +1363,7 @@ async fn a_button_page_shows_its_description_script_and_last_output() {
     assert!(page.contains("Checks the disk"), "{page}");
     assert!(page.contains("checked-output"));
     assert!(page.contains(r#"<pre class="out last-run""#));
-    assert!(page.contains(r#"<a href="/buttons">← Buttons</a>"#));
+    assert!(page.contains(r#"<a class="back" href="/buttons">← Buttons</a>"#));
     assert!(page.contains(r#"<input type="hidden" name="from" value="page">"#));
     s.core.stop_session("sh").await;
 }
@@ -1495,7 +1411,7 @@ async fn an_unknown_button_page_answers_not_found_with_a_link_back_to_buttons() 
             .text()
             .await
             .unwrap()
-            .contains(r#"<a href="/buttons">← Buttons</a>"#)
+            .contains(r#"<a class="back" href="/buttons">← Buttons</a>"#)
     );
 }
 
@@ -1529,8 +1445,61 @@ async fn an_unknown_url_answers_not_found_with_a_page_linking_back_to_buttons() 
 
     assert_eq!(response.status(), 404);
     assert!(response.text().await.unwrap().contains(
-        r#"<p class="err">There is no page at <code>/sessoins</code>.</p><p><a href="/buttons">← Buttons</a></p>"#
+        r#"<p class="err mono">There is no page at <code>/sessoins</code>.</p><a class="back" href="/buttons">← Buttons</a>"#
     ));
+}
+
+#[tokio::test]
+async fn the_page_to_write_a_block_of_mine_is_gone() {
+    let s = server().await;
+
+    let response = s.get_page("/new").await;
+
+    assert_eq!(response.status(), 404);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains(r#"<p class="err mono">There is no page at <code>/new</code>.</p>"#)
+    );
+}
+
+#[tokio::test]
+async fn an_empty_queue_says_nothing_is_waiting_and_offers_no_new_block() {
+    let s = server().await;
+
+    let page = s.get_page("/").await.text().await.unwrap();
+
+    assert!(page.contains("<title>Queue · ai-dev</title>"), "{page}");
+    assert!(
+        page.contains("Nothing is waiting. An agent's blocks show up here."),
+        "{page}"
+    );
+    assert!(!page.contains("New block"), "{page}");
+}
+
+#[tokio::test]
+async fn a_block_links_back_to_queue() {
+    let s = server().await;
+    with_a_session(&s).await;
+    let block = s.propose("disk", "df -h");
+
+    let page = s
+        .get_page(&format!("/b/{}", block.id))
+        .await
+        .text()
+        .await
+        .unwrap();
+
+    assert!(
+        page.contains(r#"<a class="back" href="/">← Queue</a>"#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#"<details class="grp" data-group="asks" open><summary><span>Asks to run</span><span class="cnt">1</span></summary>"#),
+        "{page}"
+    );
 }
 
 impl Server {
@@ -1562,9 +1531,13 @@ impl Server {
     }
 
     fn propose(&self, name: &str, code: &str) -> Block {
+        self.propose_in("sh", name, code)
+    }
+
+    fn propose_in(&self, session: &str, name: &str, code: &str) -> Block {
         self.core
             .propose_block(
-                "sh",
+                session,
                 code,
                 "agent-a",
                 &ai_dev::core::Explanation {
@@ -1709,4 +1682,313 @@ async fn the_popup_of_a_block_whose_back_hides_a_host_behind_a_tab_goes_back_to_
         popup.contains(&format!(r#"data-back="/b/{}""#, block.id)),
         "{popup}"
     );
+}
+
+#[tokio::test]
+async fn the_sessions_list_counts_its_sessions_and_each_row_holds_state_name_type_policies_and_one_action()
+ {
+    let s = server_with_a_running_shell().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let list = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+
+    assert!(list.contains(
+        "<div class=\"find\"><span class=\"sline\">2 sessions</span><a href=\"/new-session\">+ New session</a></div>"
+    ));
+    assert!(list.contains(
+        "<div class=\"sess\"><div class=\"srow short\"><span class=\"st s-draft\">stopped</span>\
+<span class=\"nm\"><a href=\"/sessions/prod-db\">prod-db</a></span><span class=\"kind\">psql</span>\
+<span class=\"info\">ask to run · ask to read</span><span class=\"acts\">\
+<form method=\"post\" action=\"/sessions/prod-db/start\">\
+<button data-working=\"Starting…\">start</button></form></span></div></div>"
+    ));
+    assert!(list.contains(
+        "<div class=\"sess run\"><div class=\"srow short\"><span class=\"st s-done\">running</span>\
+<span class=\"nm\"><a href=\"/sessions/sh\">sh</a></span><span class=\"kind\">bash</span>\
+<span class=\"info\">ask to run · ask to read</span><span class=\"acts\">\
+<form method=\"post\" action=\"/sessions/sh/stop\">\
+<button data-working=\"Stopping…\">stop</button></form>\
+<a class=\"btn\" href=\"/sessions/sh/terminal\" target=\"_blank\" rel=\"noopener\">Terminal ↗</a></span></div></div>"
+    ));
+    for editable in [
+        "/settings",
+        "/delete",
+        "<input name=",
+        "<textarea",
+        "<select",
+        "?copy=",
+    ] {
+        assert!(!list.contains(editable), "the list holds {editable}");
+    }
+}
+
+#[tokio::test]
+async fn one_session_is_counted_in_the_singular() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let list = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+
+    assert!(list.contains("<span class=\"sline\">1 session</span>"));
+}
+
+#[tokio::test]
+async fn an_empty_sessions_list_says_so_and_links_to_new_session() {
+    let s = server().await;
+
+    let list = s.blocks_page(&s.signed_in_cookie(), "/sessions").await;
+
+    assert!(list.contains(
+        "<span class=\"sline\">0 sessions</span><a href=\"/new-session\">+ New session</a>"
+    ));
+    assert!(list.contains(
+        "<span class=\"big\">No sessions yet.</span> <span class=\"mono\">Create one to run blocks in it.</span>"
+    ));
+}
+
+#[tokio::test]
+async fn a_stopped_sessions_page_holds_its_lines_start_its_labelled_settings_copy_and_delete() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let response = s.get_page("/sessions/prod-db").await;
+    assert_eq!(response.status(), 200);
+    let page = response.text().await.unwrap();
+
+    assert!(page.contains("<title>prod-db"), "{page}");
+    assert!(page.contains(
+        "<div class=\"spage\"><a class=\"back\" href=\"/sessions\">← Sessions</a>\
+<div class=\"shead\"><span class=\"st s-draft\">stopped</span><b>prod-db</b><span class=\"kind\">psql</span>\
+<div class=\"l2\">stopped · ask to run · ask to read</div>\
+<div class=\"l2\">files in sessions/prod-db/ · no buttons</div>\
+<div class=\"acts\"><form method=\"post\" action=\"/sessions/prod-db/start\"><button data-working=\"Starting…\">start</button></form></div></div>"
+    ));
+    assert!(!page.contains("attach -t"));
+    for (label, field) in [
+        (
+            "start command",
+            "<input id=\"start_command\" name=\"start_command\" value=\"psql service=prod-ro\">",
+        ),
+        (
+            "setup commands, one per line",
+            "<textarea id=\"setup_commands\" name=\"setup_commands\" rows=\"2\">\\pset pager off\n\\x auto</textarea>",
+        ),
+        (
+            "run",
+            "<select id=\"run_policy\" name=\"run_policy\"><option selected>ask</option><option>auto</option></select>",
+        ),
+        (
+            "read",
+            "<select id=\"read_policy\" name=\"read_policy\"><option selected>ask</option><option>auto</option></select>",
+        ),
+        (
+            "idle minutes",
+            "<input id=\"idle_minutes\" name=\"idle_minutes\" value=\"30\" inputmode=\"numeric\">",
+        ),
+        (
+            "block seconds",
+            "<input id=\"block_seconds\" name=\"block_seconds\" value=\"120\" placeholder=\"none\">",
+        ),
+        (
+            "profile",
+            "<input id=\"profile\" name=\"profile\" value=\"\">",
+        ),
+    ] {
+        let id = field.split('"').nth(1).unwrap();
+        assert!(
+            page.contains(&format!("<label for=\"{id}\">{label}</label>{field}")),
+            "{label}: {page}"
+        );
+    }
+    assert!(page.contains(
+        "<form method=\"post\" action=\"/sessions/prod-db/settings\" class=\"sform settings\">"
+    ));
+    assert!(page.contains("<button class=\"primary\" data-working=\"Saving…\">Save</button>"));
+    assert!(page.contains(
+        "<div class=\"zone\"><div class=\"copy\"><a class=\"btn\" href=\"/new-session?copy=prod-db\">copy</a></div>\
+<div class=\"danger\"><span>Delete prod-db? This removes sessions/prod-db/.</span>\
+<button class=\"no\" hx-post=\"/sessions/prod-db/delete\" hx-confirm=\"Delete prod-db? This removes sessions/prod-db/.\" data-working=\"Deleting…\">delete</button></div></div>"
+    ));
+}
+
+#[tokio::test]
+async fn a_running_sessions_page_holds_its_attach_line_stop_and_the_next_start_note() {
+    let s = server_with_a_running_shell().await;
+
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions/sh").await;
+
+    assert!(page.contains(&format!(
+        "<div class=\"shead run\"><span class=\"st s-done\">running</span><b>sh</b><span class=\"kind\">bash</span>\
+<div class=\"l2\">running · ask to run · ask to read</div>\
+<div class=\"l2\"><code>tmux -L {} attach -t sh</code>\
+<a href=\"/sessions/sh/terminal\" target=\"_blank\" rel=\"noopener\">Terminal ↗</a></div>\
+<div class=\"l2\">files in sessions/sh/ · no buttons</div>\
+<div class=\"acts\"><form method=\"post\" action=\"/sessions/sh/stop\"><button data-working=\"Stopping…\">stop</button></form></div></div>",
+        s.socket
+    )));
+    assert!(page.contains("<span class=\"fmsg\">start and setup apply on the next start</span>"));
+    assert!(page.contains("Delete sh? This stops it and removes sessions/sh/."));
+}
+
+#[tokio::test]
+async fn a_running_session_that_can_no_longer_start_still_offers_stop_and_says_delete_stops_it() {
+    let s = server_with_a_running_shell().await;
+    std::fs::write(s.session_file("sh", "type"), "zsh\n").unwrap();
+
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions/sh").await;
+
+    assert!(page.contains(&format!(
+        "<div class=\"l2\"><code>tmux -L {} attach -t sh</code>",
+        s.socket
+    )));
+    assert!(page.contains(
+        "<div class=\"acts\"><form method=\"post\" action=\"/sessions/sh/stop\"><button data-working=\"Stopping…\">stop</button></form></div>"
+    ));
+    assert!(page.contains("Delete sh? This stops it and removes sessions/sh/."));
+}
+
+#[tokio::test]
+async fn an_unknown_sessions_page_answers_not_found() {
+    let s = server().await;
+
+    let response = s.get_page("/sessions/nope").await;
+
+    assert_eq!(response.status(), 404);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("<p class=\"err mono\">There is no page at <code>/sessions/nope</code>.</p>")
+    );
+}
+
+#[tokio::test]
+async fn the_new_session_page_holds_the_empty_form_and_copy_fills_it_from_a_session() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let empty = s.blocks_page(&s.signed_in_cookie(), "/new-session").await;
+    assert!(empty.contains("<title>New session"));
+    assert!(empty.contains(
+        "<a class=\"back\" href=\"/sessions\">← Sessions</a><div id=\"new\"><form method=\"post\" action=\"/sessions\" class=\"nform\">\
+<div class=\"f c2\"><label for=\"name\">name</label><input id=\"name\" name=\"name\" placeholder=\"name\" required></div>\
+<div class=\"f c2\"><label for=\"preset\">type</label><select id=\"preset\" name=\"preset\"><option>bash</option><option>iex</option><option>psql</option><option>mysql</option></select></div>"
+    ));
+    assert!(empty.contains("<button class=\"ok\" data-working=\"Creating…\">Create</button>"));
+    assert!(!empty.contains("copy of"));
+
+    let copied = s
+        .blocks_page(&s.signed_in_cookie(), "/new-session?copy=prod-db")
+        .await;
+    assert!(copied.contains(
+        "<div class=\"f w\"><span class=\"fmsg copy-of\">copy of <b>prod-db</b></span></div>"
+    ));
+    assert!(copied.contains("name=\"name\" placeholder=\"name\" required autofocus>"));
+    assert!(copied.contains("<option selected>psql</option>"));
+    assert!(copied.contains("value=\"psql service=prod-ro\">"));
+    assert!(copied.contains("rows=\"2\">\\pset pager off\n\\x auto</textarea>"));
+}
+
+#[tokio::test]
+async fn the_sessions_list_holds_no_new_session_form_even_from_an_old_copy_link() {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let list = s
+        .blocks_page(&s.signed_in_cookie(), "/sessions?copy=prod-db")
+        .await;
+
+    assert!(!list.contains("action=\"/sessions\""));
+}
+
+#[tokio::test]
+async fn a_refused_block_seconds_answers_the_sessions_page_with_the_typed_values_and_the_rule_under_the_field()
+ {
+    let s = server().await;
+    s.post_form("/sessions", &PROD_DB).await;
+
+    let refused = s
+        .post_form(
+            "/sessions/prod-db/settings",
+            &[
+                ("start_command", "psql service=prod-rw"),
+                ("setup_commands", "\\x auto"),
+                ("run_policy", "auto"),
+                ("read_policy", "ask"),
+                ("idle_minutes", "45"),
+                ("block_seconds", "abc"),
+                ("profile", "prod"),
+            ],
+        )
+        .await;
+
+    assert_eq!(refused.status(), 422);
+    let page = refused.text().await.unwrap();
+    assert!(page.contains(
+        "<label for=\"block_seconds\">block seconds</label>\
+<input id=\"block_seconds\" name=\"block_seconds\" value=\"abc\" placeholder=\"none\" class=\"invalid\" aria-invalid=\"true\" aria-describedby=\"block_seconds_refused\">\
+<div class=\"fmsg err\" id=\"block_seconds_refused\">block seconds is a whole number above 0, or empty for no limit</div>"
+    ));
+    assert!(page.contains("name=\"start_command\" value=\"psql service=prod-rw\">"));
+    assert!(page.contains("rows=\"1\">\\x auto</textarea>"));
+    assert!(page.contains("<select id=\"run_policy\" name=\"run_policy\"><option>ask</option><option selected>auto</option></select>"));
+    assert!(page.contains("name=\"idle_minutes\" value=\"45\""));
+    assert!(page.contains("name=\"profile\" value=\"prod\""));
+    let kept = s.core.session("prod-db").unwrap();
+    assert_eq!(kept.def.start_command, "psql service=prod-ro");
+    assert_eq!(kept.settings.run_policy, Policy::Ask);
+}
+
+#[tokio::test]
+async fn a_settings_refusal_other_than_block_seconds_answers_its_reason_for_the_flash() {
+    let s = server().await;
+
+    let refused = s
+        .post_form(
+            "/sessions/nope/settings",
+            &[
+                ("run_policy", "ask"),
+                ("read_policy", "ask"),
+                ("idle_minutes", "30"),
+            ],
+        )
+        .await;
+
+    assert_eq!(refused.status(), 400);
+    assert_eq!(refused.text().await.unwrap(), "unknown session");
+}
+
+#[tokio::test]
+async fn start_and_stop_return_to_the_sessions_page() {
+    let s = server_with_a_running_shell().await;
+    let location = |response: reqwest::Response| {
+        assert_eq!(response.status(), 303);
+        response.headers()["location"].to_str().unwrap().to_string()
+    };
+
+    assert_eq!(
+        location(s.post_form("/sessions/sh/stop", &[]).await),
+        "/sessions/sh"
+    );
+    assert_eq!(
+        location(s.post_form("/sessions/sh/start", &[]).await),
+        "/sessions/sh"
+    );
+}
+
+#[tokio::test]
+async fn stop_on_the_page_of_a_session_whose_folder_is_gone_returns_to_the_list() {
+    let s = server_with_a_running_shell().await;
+    std::fs::remove_dir_all(s._dir.path().join("sessions/sh")).unwrap();
+
+    let page = s.blocks_page(&s.signed_in_cookie(), "/sessions/sh").await;
+    assert!(page.contains(
+        "<b>sh</b><span class=\"kind\">folder gone</span>\
+<div class=\"l2\">running · its folder sessions/sh/ is gone; it ends at Stop or when idle</div>"
+    ));
+    let stopped = s.post_form("/sessions/sh/stop", &[]).await;
+
+    assert_eq!(stopped.headers()["location"], "/sessions");
+    assert_eq!(s.get_page("/sessions/sh").await.status(), 404);
 }

@@ -8,28 +8,30 @@ pub const XTERM_FIT: &str = include_str!("static/addon-fit-0.11.0.js");
 pub const TERMINAL_SCRIPT: &str = include_str!("static/terminal.js");
 
 const STYLE: &str = r#"
-.terminal-page { display: flex; flex-direction: column; height: 100vh; height: 100dvh; height: var(--visible-height, 100dvh); }
-.thead { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
-.thead b { flex: 1; font-family: ui-monospace, monospace; font-size: 14px; }
-.banner { display: flex; align-items: center; gap: 8px; background: var(--warn-bg); color: var(--warn); font-size: 13px; padding: 6px 12px; }
-.banner span { flex: 1; }
-.over .block { max-width: 560px; margin: 0 auto; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
-.over .panel { max-width: 560px; margin: 0 auto; box-shadow: 0 8px 32px rgba(0,0,0,.25); }
-.over .panel .actions { padding: 4px 0 0; }
-.stay { margin-left: auto; font-size: 13px; }
-.screen { position: relative; flex: 1; min-height: 0; overflow: hidden; background: #111111; }
-.screen .xterm { padding: 4px; }
-.screen.ended { opacity: .35; }
-.keys { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; border-top: 1px solid var(--line); background: var(--panel); }
-.keys button { flex: 1 0 13%; padding: 8px 0; }
-.keys button.on { background: var(--agent); border-color: var(--agent); color: #fff; }
-.clipboard-asks { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10; }
-.clipboard-ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--warn-bg); color: var(--warn); font-size: 13px; border-top: 1px solid var(--line); }
-.clipboard-ask span { flex: 1 1 180px; }
-.clipboard-ask span b { display: block; color: var(--ink); font-weight: 600; margin-top: 2px; overflow-wrap: anywhere; }
-.clipboard-ask .picks { display: flex; gap: 8px; flex-wrap: wrap; flex-basis: 100%; }
-.ended-note { display: grid; gap: 12px; justify-items: center; padding: 24px 12px; text-align: center; color: var(--muted); }
-[hidden] { display: none !important; }
+.terminal-page{display:flex;flex-direction:column;height:100vh;height:100dvh;height:var(--visible-height,100dvh);background:var(--bg)}
+.thead{display:flex;align-items:center;gap:var(--s2);padding:0 var(--s3);min-height:44px;border-bottom:1px solid var(--line2);background:var(--panel)}
+.thead b{flex:1;font:600 14px var(--mono)}
+.dot.conn{background:var(--warn);animation:blink 1s steps(1) infinite}
+.banner{display:flex;align-items:center;gap:var(--s2);background:var(--warn-bg);color:var(--warn);font:12px var(--mono);padding:var(--s1) var(--s3);min-height:var(--row);border-bottom:1px solid var(--warn)}
+.banner span{flex:1;padding:var(--s1) 0}
+.screen{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--screen);color:#d8d8d2;font:13px/1.35 var(--mono)}
+.screen .xterm{padding:var(--s1)}
+.screen.ended{opacity:.35}
+.conn-center{position:absolute;inset:0;z-index:5;display:grid;place-content:center;background:var(--screen);font:13px var(--mono);color:#d8d8d2;gap:var(--s2);text-align:left}
+.terminal-page:not([data-state="connecting"]) .conn-center{display:none}
+.keys{display:flex;flex-wrap:wrap;gap:var(--s1);padding:var(--s1);border-top:1px solid var(--line2);background:var(--panel)}
+.keys button{flex:1 0 12%;padding:0}
+.keys button.on{background:var(--agent);border-color:var(--agent);color:var(--onfill)}
+.terminal-page[data-state="connecting"] .keys button{opacity:.45;pointer-events:none}
+.ended-note{display:grid;gap:var(--s3);justify-items:center;padding:var(--s4) var(--s3);text-align:center;color:var(--muted);font:13px var(--mono);border-top:1px solid var(--line2);background:var(--panel)}
+.over .block,.over .panel{max-width:560px;margin:0 auto}
+.over .panel .actions{padding:var(--s1) 0 0}
+.stay{margin-left:auto;font:12px var(--mono);display:inline-flex;align-items:center;min-height:var(--h)}
+.clipboard-asks{position:absolute;left:0;right:0;bottom:0;z-index:10}
+.clipboard-ask{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;padding:var(--s2) var(--s3);background:var(--warn-bg);color:var(--warn);font:12px var(--mono);border-top:1px solid var(--warn)}
+.clipboard-ask span{flex:1 1 180px}
+.clipboard-ask span b{display:block;color:var(--ink);font-weight:600;margin-top:var(--s1);overflow-wrap:anywhere}
+.clipboard-ask .picks{display:flex;gap:var(--s2);flex-wrap:wrap;flex-basis:100%}
 "#;
 
 const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
@@ -66,6 +68,8 @@ const KEYS: [(&str, &str); 14] = [
     ("pgup", "PgUp"),
 ];
 
+const CONNECTING: &str = "connecting…";
+
 pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) -> String {
     let name = esc(session);
     let opened_for = opened_for
@@ -78,7 +82,7 @@ pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) 
         })
         .unwrap_or_default();
     let (state, connection, dot) = if running {
-        ("connecting", "connecting…", "dot")
+        ("connecting", CONNECTING, "dot conn")
     } else {
         ("stopped", "session stopped", "dot off")
     };
@@ -103,7 +107,8 @@ pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) 
 <span class=\"policy\" id=\"connection\">{connection}</span><button type=\"button\" id=\"close\">Close</button></div>\
 <div class=\"banner\" id=\"banner\" hidden><span id=\"running-line\"></span>\
 <button type=\"button\" class=\"no\" id=\"interrupt\">Interrupt</button></div>\
-<div class=\"screen\" id=\"screen\"{hidden_while_stopped}>{CLIPBOARD_ASKS}</div>\
+<div class=\"screen\" id=\"screen\"{hidden_while_stopped}>\
+<div class=\"conn-center\"><span>{CONNECTING} <span class=\"cursor\"></span></span></div>{CLIPBOARD_ASKS}</div>\
 <div class=\"keys\" id=\"keys\"{hidden_while_stopped}>{keys}</div>\
 <div class=\"ended-note\" id=\"stopped\"{hidden_while_running}>The session is not running.\
 <form method=\"post\" action=\"/sessions/{name}/start\" id=\"start\"><button class=\"primary\">Start session</button></form>\
@@ -195,4 +200,27 @@ pub fn ended_popup(block: &Block, back: &str) -> String {
         },
         output = esc(output),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::page;
+
+    #[test]
+    fn the_terminal_page_has_no_menu() {
+        let html = page("sh", true, None);
+
+        assert!(!html.contains("<nav"));
+        assert!(!html.contains("class=\"tabbar\""));
+    }
+
+    #[test]
+    fn before_the_socket_opens_the_terminal_says_connecting() {
+        let html = page("sh", true, None);
+
+        assert!(html.contains("<span class=\"policy\" id=\"connection\">connecting…</span>"));
+        assert!(html.contains(
+            "<div class=\"conn-center\"><span>connecting… <span class=\"cursor\"></span></span></div>"
+        ));
+    }
 }

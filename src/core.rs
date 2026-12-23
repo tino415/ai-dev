@@ -280,7 +280,12 @@ impl Core {
         }
         let vars: Variables = read_json(&dir.join("variables.json"))?;
         let one_off: Vec<Block> = read_json(&dir.join(ONE_OFF_FILE))?;
-        let mut blocks = one_offs_after_a_restart(one_off);
+        let mut blocks = one_offs_after_a_restart(
+            one_off
+                .into_iter()
+                .filter(Block::proposed_by_agent)
+                .collect(),
+        );
         let button_runs: Vec<Block> = read_json(&dir.join(BUTTON_FILE))?;
         blocks.extend(one_offs_after_a_restart(
             button_runs
@@ -728,17 +733,6 @@ impl Core {
         self.state().blocks.iter().find(|b| b.id == id).cloned()
     }
 
-    pub fn add_my_block(
-        self: &Arc<Self>,
-        session: &str,
-        code: &str,
-        name: &str,
-        description: &str,
-    ) -> Result<Block> {
-        let labels = my_labels(name, description);
-        self.insert_block(Home::OneOff, session, code, HUMAN, labels)
-    }
-
     pub fn propose_block(
         self: &Arc<Self>,
         session: &str,
@@ -873,7 +867,7 @@ impl Core {
             let mut state = self.state();
             block_mut(&mut state, id)?.clone()
         };
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         self.start_session(&block.session).await?;
@@ -936,7 +930,7 @@ impl Core {
         release_when_done: bool,
     ) -> Result<()> {
         let block = block_mut(&mut state, id)?;
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         if release_when_done && !block.proposed_by_agent() {
@@ -967,7 +961,7 @@ impl Core {
                 None => Ok(()),
             };
         }
-        if !matches!(block.state, BlockState::Pending | BlockState::Saved) {
+        if block.state != BlockState::Pending {
             return Err("block is not waiting for a run".into());
         }
         let home = block.home.clone();
@@ -1283,13 +1277,6 @@ impl Core {
             return;
         };
         let home = block.home.clone();
-        if !block.has_the_text_of(ran) {
-            block.state = BlockState::Saved;
-            block.output = None;
-            block.release_when_done = false;
-            drop(state);
-            return self.notify_block(&home, id);
-        }
         match result {
             Ok(output) => {
                 block.output = Some(output);
@@ -1676,20 +1663,9 @@ fn name_free_in(state: &State, home: &Home, name: &str) -> Result<()> {
     match (holder, home) {
         (None, _) => Ok(()),
         (Some(_), Home::Button) => Err("duplicate button".into()),
-        (Some(holder), Home::OneOff) if holder.proposed_by_agent() => Err(format!(
+        (Some(_), Home::OneOff) => Err(format!(
             "name {name} is taken by a kept block; pick another, or ask to rerun that one"
         )),
-        (Some(_), Home::OneOff) => Err(format!(
-            "name {name} is taken by a kept block; pick another"
-        )),
-    }
-}
-
-fn my_labels(name: &str, description: &str) -> Labels {
-    Labels {
-        name: unless_blank(name).map(str::to_string),
-        description: unless_blank(description).map(str::to_string),
-        why: None,
     }
 }
 

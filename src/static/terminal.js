@@ -24,6 +24,8 @@
   function show(state, text) {
     root.dataset.state = state;
     byId('connection').textContent = text;
+    byId('dot').classList.toggle('conn', state === 'connecting');
+    byId('dot').classList.toggle('off', state === 'stopped' || state === 'disconnected');
   }
 
   function setCtrl(on) {
@@ -83,7 +85,6 @@
 
   function sessionStopped() {
     show('stopped', 'session stopped');
-    byId('dot').classList.add('off');
     screen.classList.add('ended');
     keys.hidden = true;
     showRunningBlock(null);
