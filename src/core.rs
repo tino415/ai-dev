@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::model::*;
-use crate::question::{ANOTHER_QUESTION_WAITS, PageReply, Question, Reply};
+use crate::question::{ANOTHER_QUESTION_WAITS, Asks, PageReply, Question, Reply};
 use crate::sessions::{self, Folder};
 use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
 use crate::vars;
@@ -2155,6 +2155,17 @@ impl Core {
         }
     }
 
+    pub fn a_terminal_page_is_open_on(&self, session: &str) -> Result<bool> {
+        if self.session(session).is_none() {
+            return Err(UNKNOWN_SESSION.into());
+        }
+        Ok(self
+            .pages()
+            .open
+            .values()
+            .any(|page| page.session == session))
+    }
+
     fn page_typed_in_last(&self, session: &str) -> Option<mpsc::UnboundedSender<PageRequest>> {
         self.pages()
             .open
@@ -2193,6 +2204,9 @@ impl Core {
     }
 
     pub fn answer_question(&self, session: &str, id: u64, reply: PageReply) {
+        if matches!(reply, PageReply::Passphrase(_)) && self.a_passphrase_is_asked(session, id) {
+            self.note_typing_into_the_block_running_in(session);
+        }
         self.settle_question(session, id, |question| question.settled_by(reply));
     }
 
@@ -2205,6 +2219,12 @@ impl Core {
             .questions
             .get(session)
             .is_some_and(|waiting| waiting.id == id && waiting.question.needs_the_passkey())
+    }
+
+    fn a_passphrase_is_asked(&self, session: &str, id: u64) -> bool {
+        self.pages().questions.get(session).is_some_and(|waiting| {
+            waiting.id == id && matches!(waiting.question.asks, Asks::Passphrase { .. })
+        })
     }
 
     pub fn a_question_waits_in(&self, session: &str) -> bool {

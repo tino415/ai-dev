@@ -44,9 +44,22 @@ in
       type = lib.types.str;
       description = "The address the browser reaches ai-dev at, which the passkey is bound to.";
     };
+
+    stockPinentry = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = config.programs.gnupg.agent.pinentryPackage;
+      defaultText = lib.literalExpression "config.programs.gnupg.agent.pinentryPackage";
+      description = "The pinentry that asks for a gpg passphrase whenever ai-dev's terminal page does not. With one set, ai-dev-pinentry is installed, which a gpg-agent.conf names as its pinentry-program.";
+    };
   };
 
   config = lib.mkIf cfg.enable {
+    environment.systemPackages = lib.optional (cfg.stockPinentry != null) (
+      pkgs.writeShellScriptBin "ai-dev-pinentry" ''
+        exec ${pkgs.runtimeShell} ${./pinentry-route.sh} ${cfg.package}/bin/ai-dev ${lib.getExe cfg.stockPinentry} "$@"
+      ''
+    );
+
     systemd.services.ai-dev-agent-token = {
       wantedBy = [ "multi-user.target" ];
       before = [ "multi-user.target" ];

@@ -25,6 +25,7 @@ use tempfile::TempDir;
 static ONE_BROWSER_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const WAIT: Duration = Duration::from_secs(20);
+const SERVER_OUTPUT: &str = "server-output.log";
 
 struct Server {
     dir: TempDir,
@@ -67,12 +68,14 @@ impl Server {
         let port = free_port();
         let socket = format!("aidev-e2e-{port}");
         std::fs::write(dir.path().join("agent_token"), "e2e-agent-token").unwrap();
+        let output = std::fs::File::create(dir.path().join(SERVER_OUTPUT)).unwrap();
         let mut server = Server {
             child: Command::new(env!("CARGO_BIN_EXE_ai-dev"))
                 .arg("serve")
                 .env_clear()
                 .envs(unit_environment(&dir, port, &socket))
-                .stdout(Stdio::null())
+                .stdout(output.try_clone().unwrap())
+                .stderr(output)
                 .spawn()
                 .unwrap(),
             dir,
@@ -88,7 +91,8 @@ impl Server {
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(
                 self.child.try_wait().unwrap().is_none(),
-                "ai-dev exited at start"
+                "ai-dev exited at start:\n{}",
+                std::fs::read_to_string(self.dir.path().join(SERVER_OUTPUT)).unwrap()
             );
             assert!(Instant::now() < deadline, "ai-dev never listened on {port}");
             std::thread::sleep(Duration::from_millis(50));
@@ -2831,6 +2835,21 @@ async fn a_session_has_its_name_in_ai_dev_session() {
         .await;
 }
 
+#[tokio::test]
+async fn a_session_names_itself_to_pinentry() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    type_into_the_terminal(&ui.page, "echo \"$PINENTRY_USER_DATA\"").await;
+
+    ui.wait_until("ai-dev: and the session's name", &a_row_reads("ai-dev:sh"))
+        .await;
+}
+
 const A_QUESTION_SHOWS: &str = "!document.getElementById('question').hidden";
 const NO_QUESTION_SHOWS: &str = "document.getElementById('question').hidden";
 const WHO_ASKS: &str = "document.querySelector('#question span').firstChild.textContent";
@@ -3100,7 +3119,8 @@ async fn ai_dev_confirm_with_passkey_and_no_text_asks_nothing() {
     assert_eq!(
         stderr_of(&asked),
         "ai-dev confirm: usage: ai-dev serve | enroll | copy | paste \
-         | confirm [--passkey] TEXT | choose TEXT CHOICE...\n"
+         | confirm [--passkey] TEXT | choose TEXT CHOICE... \
+         | pinentry [--otherwise PROGRAM] [ARGS]\n"
     );
 }
 
@@ -3175,6 +3195,7 @@ async fn screenshots_of_terminal_clipboard_copy() {
 }
 
 const PHONE: (i64, i64) = (412, 860);
+const PHONE_HEIGHT_ABOVE_ITS_KEYBOARD: i64 = 430;
 
 async fn screenshot_of_a_question_at_phone_width(screen: &str, command: &[&str]) {
     let (server, ui) = signed_in().await;
@@ -3516,6 +3537,522 @@ async fn ran_starts_folded_on_a_phone_and_a_group_unfolded_stays_open_after_the_
     ui.wait_until(
         "Ran stays open after the redraw",
         &format!("{ran}.open === true"),
+    )
+    .await;
+}
+
+const THE_PASSPHRASE_BAR_SHOWS: &str = "!document.getElementById('passphrase').hidden";
+const NO_PASSPHRASE_BAR_SHOWS: &str = "document.getElementById('passphrase').hidden";
+const WHO_ASKS_FOR_THE_PASSPHRASE: &str =
+    "document.querySelector('#passphrase span').firstChild.textContent";
+const THE_PASSPHRASE_FIELD_HAS_THE_KEYBOARD: &str =
+    "document.activeElement === document.getElementById('passphrase-field')";
+const THE_TERMINAL_HAS_THE_KEYBOARD: &str =
+    "document.activeElement === document.querySelector('.xterm-helper-textarea')";
+const NOTHING_HAS_THE_KEYBOARD: &str = "document.activeElement === document.body";
+const UNLOCK_THE_KEY: &str = "SETDESC Please enter the passphrase to unlock the OpenPGP secret key:%0A\
+%22Dev Owner <owner@example.com>%22%0A255-bit EDDSA key, ID 1A2B3C4D5E6F7081,%0Acreated 2025-03-02.\n\
+SETPROMPT Passphrase:\n";
+const DELETE_THE_KEY: &str = "SETDESC Do you really want to delete the key identified by keygrip%0A  \
+0123456789ABCDEF0123456789ABCDEF01234567%0A  %22Dev Owner <owner@example.com>%22?\n\
+SETOK Delete key\nSETNOTOK No\n";
+
+struct GpgPrompt {
+    pinentry: tokio::process::Child,
+    commands: tokio::process::ChildStdin,
+}
+
+impl GpgPrompt {
+    async fn start(server: &Server, session: &str, commands: &str) -> GpgPrompt {
+        let mut pinentry = ai_dev_in_session(server, session, "pinentry")
+            .env_remove("AI_DEV_SESSION")
+            .env("PINENTRY_USER_DATA", format!("ai-dev:{session}"))
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut prompt = GpgPrompt {
+            commands: pinentry.stdin.take().unwrap(),
+            pinentry,
+        };
+        prompt.send(commands).await;
+        prompt
+    }
+
+    async fn send(&mut self, commands: &str) {
+        use tokio::io::AsyncWriteExt;
+        self.commands.write_all(commands.as_bytes()).await.unwrap();
+    }
+
+    async fn last_response_of(mut self) -> String {
+        self.send("BYE\n").await;
+        let output = tokio::time::timeout(WAIT, self.pinentry.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        let responses = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<&str> = responses.lines().collect();
+        let [.., answer, "OK closing connection"] = lines.as_slice() else {
+            panic!("{responses}");
+        };
+        match lines.as_slice() {
+            [.., data, "OK", _] if data.starts_with("D ") => data.to_string(),
+            _ => answer.to_string(),
+        }
+    }
+}
+
+impl Ui {
+    async fn wait_for_the_passphrase_bar(&self) {
+        self.wait_until("the page asks for the passphrase", THE_PASSPHRASE_BAR_SHOWS)
+            .await;
+    }
+
+    async fn type_the_passphrase(&self, passphrase: &str) {
+        self.page
+            .find_element("#passphrase-field")
+            .await
+            .unwrap()
+            .type_str(passphrase)
+            .await
+            .unwrap();
+    }
+
+    async fn value_of_the_passphrase_field(&self) -> String {
+        self.eval("document.getElementById('passphrase-field').value")
+            .await
+    }
+}
+
+fn files_containing(folder: &std::path::Path, text: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .flat_map(|path| match path.metadata() {
+            Ok(found) if found.is_dir() => files_containing(&path, text),
+            Ok(found) if found.is_file() => {
+                let content = std::fs::read(&path).unwrap();
+                let holds_it = String::from_utf8_lossy(&content).contains(text);
+                holds_it.then_some(path).into_iter().collect()
+            }
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn gpgs_passphrase_prompt_shows_its_text_in_the_bar_and_gets_what_is_typed_there() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let prompt = GpgPrompt::start(&server, "sh", &format!("{UNLOCK_THE_KEY}GETPIN\n")).await;
+    ui.wait_for_the_passphrase_bar().await;
+    assert_eq!(
+        ui.eval::<String>(WHO_ASKS_FOR_THE_PASSPHRASE).await,
+        "A program in this session asks for a passphrase:"
+    );
+    assert_eq!(
+        ui.text("#passphrase-text").await,
+        "Please enter the passphrase to unlock the OpenPGP secret key:\n\
+         \"Dev Owner <owner@example.com>\"\n\
+         255-bit EDDSA key, ID 1A2B3C4D5E6F7081,\n\
+         created 2025-03-02."
+    );
+    assert_eq!(ui.text("#passphrase-error").await, "");
+    assert!(ui.eval::<bool>(THE_PASSPHRASE_FIELD_HAS_THE_KEYBOARD).await);
+    ui.type_the_passphrase("correct horse%battery").await;
+    ui.press("#passphrase-field", "Enter").await;
+    let answer = prompt.last_response_of().await;
+    ui.wait_until("the bar went away", NO_PASSPHRASE_BAR_SHOWS)
+        .await;
+
+    assert_eq!(answer, "D correct horse%25battery");
+    assert!(ui.eval::<bool>(THE_TERMINAL_HAS_THE_KEYBOARD).await);
+    assert_eq!(ui.value_of_the_passphrase_field().await, "");
+    type_into_the_terminal(&ui.page, "echo typed after").await;
+    ui.wait_until("the terminal takes keys again", &a_row_reads("typed after"))
+        .await;
+    assert_eq!(
+        files_containing(server.dir.path(), "correct horse"),
+        Vec::<PathBuf>::new()
+    );
+    assert_ne!(
+        files_containing(server.dir.path(), "typed after"),
+        Vec::<PathBuf>::new()
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_passphrase_shows_gpgs_error_in_the_next_bar_only() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let mut prompt = GpgPrompt::start(
+        &server,
+        "sh",
+        "SETERROR Bad Passphrase (try 2 of 3)\nGETPIN\n",
+    )
+    .await;
+    ui.wait_for_the_passphrase_bar().await;
+    assert_eq!(
+        ui.text("#passphrase-error").await,
+        "Bad Passphrase (try 2 of 3)"
+    );
+    ui.type_the_passphrase("wrong").await;
+    ui.click("#passphrase-ok").await;
+    ui.wait_until("the bar went away", NO_PASSPHRASE_BAR_SHOWS)
+        .await;
+
+    prompt.send("GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    assert_eq!(ui.text("#passphrase-error").await, "");
+    assert_eq!(ui.value_of_the_passphrase_field().await, "");
+    ui.type_the_passphrase("right").await;
+    ui.click("#passphrase-ok").await;
+
+    assert_eq!(prompt.last_response_of().await, "D right");
+}
+
+#[tokio::test]
+async fn cancel_and_esc_end_gpgs_prompt_as_cancelled() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let cancelled = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("half typed").await;
+    ui.click("#passphrase-cancel").await;
+    let cancelled = cancelled.last_response_of().await;
+    ui.wait_until("the bar went away", NO_PASSPHRASE_BAR_SHOWS)
+        .await;
+    assert_eq!(ui.value_of_the_passphrase_field().await, "");
+
+    let escaped = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.press("#passphrase-field", "Escape").await;
+    let escaped = escaped.last_response_of().await;
+
+    assert_eq!(cancelled, "ERR 83886179 Operation cancelled");
+    assert_eq!(escaped, "ERR 83886179 Operation cancelled");
+    assert!(ui.eval::<bool>(THE_TERMINAL_HAS_THE_KEYBOARD).await);
+}
+
+#[tokio::test]
+async fn gpgs_yes_or_no_shows_its_own_labels_and_each_button_has_its_answer() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    for (button, expected) in [
+        ("#question-yes", "OK"),
+        ("#question-no", "ERR 83886194 Not confirmed"),
+        ("#question-dismiss", "ERR 83886179 Operation cancelled"),
+    ] {
+        let prompt = GpgPrompt::start(&server, "sh", &format!("{DELETE_THE_KEY}CONFIRM\n")).await;
+        ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+            .await;
+        assert_eq!(
+            ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+            ["No", "Cancel", "Delete key"]
+        );
+        ui.click(button).await;
+
+        assert_eq!(prompt.last_response_of().await, expected, "{button}");
+        ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+    }
+
+    let notice = GpgPrompt::start(&server, "sh", "SETDESC Card removed.\nMESSAGE\n").await;
+    ui.wait_until("the page shows the notice", A_QUESTION_SHOWS)
+        .await;
+    assert_eq!(
+        ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+        ["OK"]
+    );
+    ui.click("#question-yes").await;
+    assert_eq!(notice.last_response_of().await, "OK");
+    ui.wait_until("the bar went away", NO_QUESTION_SHOWS).await;
+
+    let confirm = ai_dev_asks(&server, "sh", &["confirm", "Deploy?"]);
+    ui.wait_until("the page asks the question", A_QUESTION_SHOWS)
+        .await;
+    assert_eq!(
+        ui.eval::<Vec<String>>(BUTTONS_OF_THE_QUESTION).await,
+        ["No", "Yes"]
+    );
+    ui.click("#question-yes").await;
+    assert_eq!(confirm.await.unwrap().status.code(), Some(0));
+}
+
+#[tokio::test]
+async fn a_text_of_many_lines_leaves_the_first_line_of_the_bar_in_view() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0, PHONE.1, 1.0, false,
+        ))
+        .await
+        .unwrap();
+    open_the_terminal(&ui, &server, "sh").await;
+    let _: bool = ui
+        .eval(&format!(
+            "(() => {{ Object.defineProperty(visualViewport, 'height', {{ value: {PHONE_HEIGHT_ABOVE_ITS_KEYBOARD} }}); \
+             visualViewport.dispatchEvent(new Event('resize')); return true; }})()"
+        ))
+        .await;
+
+    let _prompt = GpgPrompt::start(
+        &server,
+        "sh",
+        &format!(
+            "SETDESC {}\nSETERROR {}\nGETPIN\n",
+            "line%0A".repeat(190),
+            "wrong ".repeat(33)
+        ),
+    )
+    .await;
+    ui.wait_for_the_passphrase_bar().await;
+
+    assert!(
+        ui.eval::<bool>(
+            "(() => { const top = selector => document.querySelector(selector).getBoundingClientRect().top; \
+             return top('#passphrase span') >= top('#screen'); })()"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn a_block_whose_passphrase_came_through_the_bar_waits_for_let_agent_read() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    ui.post_from_the_page(
+        "/sessions/sh/settings",
+        "run_policy=ask&read_policy=auto&idle_minutes=30",
+    )
+    .await;
+    let asks_for_a_passphrase = format!(
+        "printf 'GETPIN\\nBYE\\n' | {} pinentry",
+        env!("CARGO_BIN_EXE_ai-dev")
+    );
+    let name = "decrypt";
+    let id = agent
+        .propose(name, &asks_for_a_passphrase, "to decrypt")
+        .await;
+    open_detail(&ui, &server, &id).await;
+
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("correct horse").await;
+    ui.press("#passphrase-field", "Enter").await;
+    let popup = ui.wait_for_the_popup().await;
+
+    assert!(
+        popup.contains("You typed into this block, so the agent reads it only after you allow it."),
+        "{popup}"
+    );
+    let read = agent.call("read_block", json!({ "name": name })).await;
+    assert_eq!(
+        read["output"], "finished, waiting for the owner to release the output",
+        "{read}"
+    );
+}
+
+#[tokio::test]
+async fn a_block_that_ends_while_a_passphrase_is_typed_leaves_the_keyboard_with_the_field() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let id = Agent::of(&server)
+        .propose("short", "sleep 3", "to end meanwhile")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the block runs",
+        "document.getElementById('running-line')?.innerText.includes('Block short')",
+    )
+    .await;
+    let prompt = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("correct ").await;
+    ui.wait_until(
+        "the block ended",
+        "document.getElementById('banner').hidden",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert!(!ui.eval::<bool>(POPUP_SHOWS).await);
+    assert!(ui.eval::<bool>(THE_PASSPHRASE_FIELD_HAS_THE_KEYBOARD).await);
+    ui.type_the_passphrase("horse").await;
+    ui.press("#passphrase-field", "Enter").await;
+
+    assert_eq!(prompt.last_response_of().await, "D correct horse");
+    assert!(ui.wait_for_the_popup().await.contains("Let agent read"));
+}
+
+#[tokio::test]
+async fn the_key_row_types_into_the_passphrase_and_its_esc_cancels() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    let typed = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("correct").await;
+    ui.click("[data-key=\"-\"]").await;
+    assert!(ui.eval::<bool>(THE_PASSPHRASE_FIELD_HAS_THE_KEYBOARD).await);
+    ui.type_the_passphrase("horse").await;
+    ui.click("#passphrase-ok").await;
+    assert_eq!(typed.last_response_of().await, "D correct-horse");
+    ui.wait_until("the bar went away", NO_PASSPHRASE_BAR_SHOWS)
+        .await;
+
+    let cancelled = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.click("[data-key=\"esc\"]").await;
+    assert_eq!(
+        cancelled.last_response_of().await,
+        "ERR 83886179 Operation cancelled"
+    );
+}
+
+#[tokio::test]
+async fn stopping_gpgs_prompt_empties_the_field_and_keeps_the_keyboard_off_until_a_tap() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let mut prompt = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("half typed").await;
+
+    prompt.pinentry.kill().await.unwrap();
+
+    ui.wait_until("the bar went away", NO_PASSPHRASE_BAR_SHOWS)
+        .await;
+    assert_eq!(ui.value_of_the_passphrase_field().await, "");
+    assert!(ui.eval::<bool>(NOTHING_HAS_THE_KEYBOARD).await);
+    ui.click("#screen").await;
+    assert!(ui.eval::<bool>(THE_TERMINAL_HAS_THE_KEYBOARD).await);
+}
+
+#[tokio::test]
+async fn the_popup_of_a_block_that_ends_with_its_gpg_leaves_the_keyboard_off() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let id = Agent::of(&server)
+        .propose("short", "sleep 3", "to end after its gpg")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the block runs",
+        "document.getElementById('running-line')?.innerText.includes('Block short')",
+    )
+    .await;
+    let mut prompt = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("half typed").await;
+
+    prompt.pinentry.kill().await.unwrap();
+
+    ui.wait_for_the_popup().await;
+    assert!(ui.eval::<bool>(NOTHING_HAS_THE_KEYBOARD).await);
+}
+
+async fn screenshot_of_gpgs_prompt_at_phone_width(screen: &str, commands: &str, shows: &str) {
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0, PHONE.1, 1.0, false,
+        ))
+        .await
+        .unwrap();
+    open_the_terminal(&ui, &server, "sh").await;
+    type_into_the_terminal(&ui.page, "tmux set status off; PS1='$ '; clear").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    let _prompt = GpgPrompt::start(&server, "sh", commands).await;
+    ui.wait_until("the page asks", shows).await;
+
+    ui.screenshot_at(&server, screen, PHONE.0, PHONE.1).await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_passphrase() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_gpgs_prompt_at_phone_width(
+        "terminal-passphrase",
+        &format!("{UNLOCK_THE_KEY}GETPIN\n"),
+        THE_PASSPHRASE_BAR_SHOWS,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_passphrase_wrong() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_gpgs_prompt_at_phone_width(
+        "terminal-passphrase-wrong",
+        &format!("{UNLOCK_THE_KEY}SETERROR Bad Passphrase (try 2 of 3)\nGETPIN\n"),
+        THE_PASSPHRASE_BAR_SHOWS,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_gpg_confirm() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    screenshot_of_gpgs_prompt_at_phone_width(
+        "terminal-gpg-confirm",
+        &format!("{DELETE_THE_KEY}CONFIRM\n"),
+        A_QUESTION_SHOWS,
     )
     .await;
 }

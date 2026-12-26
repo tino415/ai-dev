@@ -154,8 +154,9 @@ read or under an auto read policy, and `read_block` says you typed into the term
 timeout run `sudo` without asking. A prompt not answered within the session's block seconds fails the block, and
 `Run again` retries it.
 
-What a full-screen program draws, such as a gpg passphrase dialog or a pager, is not kept in a block's output:
-one line, `‹full-screen program, screen not kept›`, stands where it was.
+gpg asks for its passphrase in a bar on the terminal page once it is set up as in [Passphrases](#passphrases).
+What a full-screen program draws, such as a pager or gpg's own passphrase dialog without that bar, is not kept in
+a block's output: one line, `‹full-screen program, screen not kept›`, stands where it was.
 
 Block text reaches tmux through stdin (`load-buffer`, `paste-buffer -d`), never as arguments, so `ps` does not
 show it. A bash session gets a block as one command, so the shell has read every line before the first one runs
@@ -231,6 +232,45 @@ With `--passkey` the bar offers **Confirm with passkey** instead of **Yes**, and
 passkey check, the same one as signing in, answers yes; a refused or failed check ends the command
 with 2. It is a speed bump against a mistaken tap, a session that runs on its own or an unlocked
 phone. It is no lock: a script can leave the flag out, and a session runs as the same user as ai-dev.
+
+## Passphrases
+
+When gpg asks for a passphrase in a session whose terminal page is open, the question shows in a bar on that page.
+The bar's first line, *A program in this session asks for a passphrase:*, is ai-dev's own, and gpg's text sits in bold
+under it, with the error after a wrong passphrase in red. The field takes the keyboard; Enter or **OK** sends the
+passphrase, Esc or **Cancel** ends the prompt. gpg's yes-or-no questions show in the bar of `ai-dev confirm`, with
+gpg's own button labels.
+
+gpg asks through a program its agent names. The module installs `ai-dev-pinentry`, and the account that runs ai-dev
+names it in `~/.gnupg/gpg-agent.conf`:
+
+```
+pinentry-program /run/current-system/sw/bin/ai-dev-pinentry
+```
+
+gpg-agent takes the line after `gpgconf --reload gpg-agent`, which also drops the passphrases it had cached. A session
+that ran before ai-dev was updated asks in the bar after its next start. To go back, remove the line and reload again;
+remove it too before rolling the system back to one without `ai-dev-pinentry`, or gpg cannot ask at all.
+
+gpg's own dialog, the `stockPinentry` of the module, still asks when no terminal page of the session is open, when
+ai-dev does not answer within two seconds, for Emacs, and for every call from outside a session. A session tells gpg
+its name in `PINENTRY_USER_DATA`; `PINENTRY_USER_DATA= gpg …` gets gpg's own dialog in a session too. Both hold
+while systemd starts gpg-agent, as NixOS does: an agent that a gpg inside a session started keeps that session's name
+and sends it for calls that have none. The bar shows only for an ai-dev at its default data folder, since gpg-agent
+does not pass `AI_DEV_HOME` on.
+
+A page that closes while its bar is up leaves the prompt waiting for the session's next terminal page, with no time
+limit: `pinentry-timeout` is not followed, and gpg-agent holds the account's other prompts meanwhile. Ctrl-C on gpg takes the bar away. One
+question waits per session, and a passphrase asked for while another waits fails in gpg as a general error.
+While the field has the keyboard, the page's key row types its characters into the field and its Esc cancels. The popup
+of a block that ends meanwhile waits until the bar is gone. A bar that goes while you type leaves the keyboard on
+nothing until your next tap, so the rest of a half-typed passphrase does not reach the shell.
+
+The passphrase goes from the page through the proxy in front of ai-dev, as a WebSocket message, to ai-dev and on to
+gpg-agent. ai-dev holds it in ordinary memory for that moment and writes it to no file, log, block output or other
+page. A block answered through the bar counts as typed into, so its output waits for Let agent read. The bar says
+*a program* because ai-dev does not check that gpg is the one asking: any program you run in a session can ask this
+way, as it can draw a dialog of its own.
 
 ## Buttons
 

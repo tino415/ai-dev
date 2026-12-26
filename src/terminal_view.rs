@@ -27,11 +27,15 @@ const STYLE: &str = r#"
 .over .block,.over .panel{max-width:560px;margin:0 auto}
 .over .panel .actions{padding:var(--s1) 0 0}
 .stay{margin-left:auto;font:12px var(--mono);display:inline-flex;align-items:center;min-height:var(--h)}
-.clipboard-asks{position:absolute;left:0;right:0;bottom:0;z-index:10}
+.clipboard-asks{position:absolute;left:0;right:0;bottom:0;z-index:10;max-height:100%;overflow-y:auto}
 .clipboard-ask{display:flex;align-items:center;gap:var(--s2);flex-wrap:wrap;padding:var(--s2) var(--s3);background:var(--warn-bg);color:var(--warn);font:12px var(--mono);border-top:1px solid var(--warn)}
 .clipboard-ask span{flex:1 1 180px}
 .clipboard-ask span b{display:block;color:var(--ink);font-weight:600;margin-top:var(--s1);overflow-wrap:anywhere}
 .clipboard-ask .picks{display:flex;gap:var(--s2);flex-wrap:wrap;flex-basis:100%}
+.clipboard-ask.gpg span{flex-basis:100%}
+.clipboard-ask.gpg span b{white-space:pre-wrap;max-height:calc(var(--visible-height,100dvh)*.25);overflow-y:auto}
+.clipboard-ask.gpg span em{display:block;font-style:normal;color:var(--bad);margin-top:var(--s1);max-height:calc(var(--visible-height,100dvh)*.1);overflow-y:auto}
+.clipboard-ask.gpg input{flex:1 1 140px}
 "#;
 
 const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
@@ -49,7 +53,12 @@ const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
 <button type=\"button\" class=\"no\" id=\"question-dismiss\">Dismiss</button>\
 <button type=\"button\" class=\"ok\" id=\"question-yes\">Yes</button>\
 <button type=\"button\" class=\"ok\" id=\"question-passkey\">Confirm with passkey</button>\
-<div class=\"picks\" id=\"question-picks\"></div></div></div>";
+<div class=\"picks\" id=\"question-picks\"></div></div>\
+<div class=\"clipboard-ask gpg\" id=\"passphrase\" hidden>\
+<span>A program in this session asks for a passphrase:<b id=\"passphrase-text\"></b><em id=\"passphrase-error\" hidden></em></span>\
+<input type=\"password\" id=\"passphrase-field\" aria-label=\"Passphrase\" placeholder=\"Passphrase\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\">\
+<button type=\"button\" class=\"no\" id=\"passphrase-cancel\">Cancel</button>\
+<button type=\"button\" class=\"ok\" id=\"passphrase-ok\">OK</button></div></div>";
 
 const KEYS: [(&str, &str); 14] = [
     ("esc", "Esc"),

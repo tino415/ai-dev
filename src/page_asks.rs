@@ -4,15 +4,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::core::{COPY_TOO_LARGE, Core, LARGEST_COPY, Result, create_private_dir};
-use crate::question::{Asks, Question, Reply};
+use crate::question::{Asks, Labels, Passphrase, Question, Reply};
 
 const LARGEST_REQUEST: u64 = 8 * LARGEST_COPY as u64;
+const TERMINAL_PAGE_CHECK_WAIT: Duration = Duration::from_secs(2);
 const PAUSE_AFTER_A_FAILED_ACCEPT: Duration = Duration::from_millis(100);
 
 #[derive(Deserialize)]
@@ -27,6 +28,44 @@ struct Request {
     choose: Option<String>,
     #[serde(default)]
     choices: Vec<String>,
+    #[serde(default)]
+    terminal_page_open: bool,
+    pinentry: Option<GpgPrompt>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "asks", rename_all = "lowercase")]
+enum GpgPrompt {
+    Passphrase {
+        text: String,
+        prompt: String,
+        error: Option<String>,
+    },
+    Confirm {
+        text: String,
+        #[serde(flatten)]
+        labels: Labels,
+    },
+    Notice {
+        text: String,
+        ok: String,
+    },
+}
+
+impl GpgPrompt {
+    fn question(&self) -> Question {
+        match self {
+            GpgPrompt::Passphrase {
+                text,
+                prompt,
+                error,
+            } => Question::passphrase(text, prompt, error.as_deref()),
+            GpgPrompt::Confirm { text, labels } => {
+                Question::yes_or_no_from_gpg(text, labels.clone())
+            }
+            GpgPrompt::Notice { text, ok } => Question::notice(text, ok),
+        }
+    }
 }
 
 pub fn socket_path(data_dir: &Path) -> PathBuf {
@@ -49,15 +88,10 @@ pub fn paste(data_dir: &Path, session: &str) -> Result<String> {
 }
 
 pub fn ask_the_page(data_dir: &Path, session: &str, question: &Question) -> Result<Reply> {
-    let request = match &question.asks {
-        Asks::YesOrNo { passkey } => {
-            json!({ "session": session, "confirm": question.text, "passkey": passkey })
-        }
-        Asks::Pick(choices) => {
-            json!({ "session": session, "choose": question.text, "choices": choices })
-        }
-    };
-    let reply = ask(data_dir, request)?;
+    let reply = ask(data_dir, request_asking(session, question))?;
+    if let Some(passphrase) = reply["passphrase"].as_str() {
+        return Ok(Reply::Passphrase(Passphrase(passphrase.to_string())));
+    }
     match (reply["reply"].as_str(), reply["pick"].as_str()) {
         (Some("yes"), _) => Ok(Reply::Yes),
         (Some("no"), _) => Ok(Reply::No),
@@ -65,6 +99,45 @@ pub fn ask_the_page(data_dir: &Path, session: &str, question: &Question) -> Resu
         (_, Some(pick)) => Ok(Reply::Picked(pick.to_string())),
         _ => Err(format!("ai-dev answered without a reply: {reply}")),
     }
+}
+
+fn request_asking(session: &str, question: &Question) -> Value {
+    let text = question.text.clone();
+    let from_gpg = |prompt: GpgPrompt| json!({ "session": session, "pinentry": prompt });
+    match &question.asks {
+        Asks::YesOrNo {
+            passkey,
+            labels: None,
+        } => json!({ "session": session, "confirm": text, "passkey": passkey }),
+        Asks::YesOrNo {
+            labels: Some(labels),
+            ..
+        } => from_gpg(GpgPrompt::Confirm {
+            text,
+            labels: labels.clone(),
+        }),
+        Asks::Pick(choices) => json!({ "session": session, "choose": text, "choices": choices }),
+        Asks::Passphrase { prompt, error } => from_gpg(GpgPrompt::Passphrase {
+            text,
+            prompt: prompt.clone(),
+            error: error.clone(),
+        }),
+        Asks::Notice { ok } => from_gpg(GpgPrompt::Notice {
+            text,
+            ok: ok.clone(),
+        }),
+    }
+}
+
+pub fn a_terminal_page_is_open(data_dir: &Path, session: &str) -> bool {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let data_dir = data_dir.to_path_buf();
+    let request = json!({ "session": session, "terminal_page_open": true });
+    std::thread::spawn(move || answer.send(ask(&data_dir, request)));
+    matches!(
+        answered.recv_timeout(TERMINAL_PAGE_CHECK_WAIT),
+        Ok(Ok(reply)) if reply["open"] == true
+    )
 }
 
 fn ask(data_dir: &Path, request: Value) -> Result<Value> {
@@ -165,6 +238,19 @@ async fn reply_to(line: &str, core: &Core) -> Value {
             Ok(question) => reply_of(core.ask(&session, question).await),
             Err(error) => json!({ "error": error }),
         },
+        Ok(Request {
+            session,
+            terminal_page_open: true,
+            ..
+        }) => match core.a_terminal_page_is_open_on(&session) {
+            Ok(open) => json!({ "open": open }),
+            Err(error) => json!({ "error": error }),
+        },
+        Ok(Request {
+            session,
+            pinentry: Some(prompt),
+            ..
+        }) => reply_of(core.ask(&session, prompt.question()).await),
         _ => json!({ "error": "the request is neither a copy, a paste nor a question" }),
     }
 }
@@ -175,6 +261,7 @@ fn reply_of(answer: Result<Reply>) -> Value {
         Ok(Reply::No) => json!({ "reply": "no" }),
         Ok(Reply::Dismissed) => json!({ "reply": "dismissed" }),
         Ok(Reply::Picked(pick)) => json!({ "pick": pick }),
+        Ok(Reply::Passphrase(passphrase)) => json!({ "passphrase": passphrase }),
         Err(error) => json!({ "error": error }),
     }
 }
