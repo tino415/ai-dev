@@ -1,21 +1,33 @@
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use ai_dev::auth::Auth;
 use ai_dev::core::Core;
 use ai_dev::page_asks;
+use ai_dev::pinentry;
 use ai_dev::question::{Question, Reply};
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7471";
 const DEFAULT_TMUX_SOCKET: &str = "ai-dev";
 const USAGE: &str = "usage: ai-dev serve | enroll | copy | paste \
-| confirm [--passkey] TEXT | choose TEXT CHOICE...";
+| confirm [--passkey] TEXT | choose TEXT CHOICE... \
+| pinentry [--otherwise PROGRAM] [ARGS]";
 const ANSWERED_NO: i32 = 1;
 const COULD_NOT_ASK: i32 = 2;
 
 #[tokio::main]
 async fn main() {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "pinentry")
+    {
+        let answered = answer_as_pinentry(std::env::args_os().skip(2).collect());
+        exit_unless_ok(answered.map_err(|error| format!("ai-dev pinentry: {error}")));
+        return;
+    }
     tracing_subscriber::fmt::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
@@ -27,10 +39,32 @@ async fn main() {
         Some("choose") => exit_with_the_answer("ai-dev choose", choose(&args[1..])),
         _ => Err(USAGE.to_string()),
     };
+    exit_unless_ok(result);
+}
+
+fn exit_unless_ok(result: Result<(), String>) {
     if let Err(error) = result {
         eprintln!("{error}");
         std::process::exit(1);
     }
+}
+
+fn answer_as_pinentry(args: Vec<OsString>) -> Result<(), String> {
+    let data_dir = data_dir();
+    let user_data = std::env::var(pinentry::USER_DATA).unwrap_or_default();
+    let session = pinentry::session_named_in(&user_data);
+    if let [flag, program, args @ ..] = args.as_slice()
+        && flag == "--otherwise"
+        && !session.is_some_and(|session| page_asks::a_terminal_page_is_open(&data_dir, session))
+    {
+        let error = std::process::Command::new(program).args(args).exec();
+        return Err(format!("{}: {error}", program.display()));
+    }
+    pinentry::answer_gpg_agent(std::io::stdin().lock(), std::io::stdout(), |question| {
+        pinentry::ask_on_the_page_of(&data_dir, session, question)
+            .inspect_err(|error| eprintln!("ai-dev pinentry: {error}"))
+    })
+    .map_err(|e| e.to_string())
 }
 
 fn exit_with_the_answer(command: &str, answer: Result<Reply, String>) -> ! {
@@ -41,6 +75,10 @@ fn exit_with_the_answer(command: &str, answer: Result<Reply, String>) -> ! {
             std::process::exit(0)
         }
         Ok(Reply::No | Reply::Dismissed) => std::process::exit(ANSWERED_NO),
+        Ok(Reply::Passphrase(_)) => {
+            eprintln!("{command}: the page answered with a passphrase nobody asked for");
+            std::process::exit(COULD_NOT_ASK)
+        }
         Err(error) => {
             eprintln!("{command}: {error}");
             std::process::exit(COULD_NOT_ASK)

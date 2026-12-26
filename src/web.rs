@@ -32,7 +32,7 @@ use crate::core::{
 };
 use crate::html::{HTMX, HTMX_SSE, PAGE_SCRIPT, Section, esc, page, sign_in_page};
 use crate::model::*;
-use crate::question::{Asks, PageReply, Question};
+use crate::question::{Asks, PageReply, Passphrase, Question};
 use crate::sessions::{Contents, Folder, setup_lines, whole_seconds_above_zero};
 use crate::terminal_view::{self, TERMINAL_SCRIPT, XTERM, XTERM_FIT, XTERM_STYLE};
 use crate::tmux::{TerminalSize, pty_size};
@@ -1280,10 +1280,14 @@ struct AnswerFrame {
     id: u64,
     answer: Option<String>,
     pick: Option<String>,
+    passphrase: Option<Passphrase>,
 }
 
 impl AnswerFrame {
     fn reply(self) -> Option<(u64, PageReply)> {
+        if let Some(passphrase) = self.passphrase {
+            return Some((self.id, PageReply::Passphrase(passphrase)));
+        }
         let reply = match (self.answer.as_deref(), self.pick) {
             (_, Some(pick)) => PageReply::Picked(pick),
             (Some("yes"), None) => PageReply::Yes,
@@ -1298,10 +1302,16 @@ impl AnswerFrame {
 
 fn question_frame(id: u64, question: &Question) -> Value {
     match &question.asks {
-        Asks::YesOrNo { passkey } => {
-            json!({ "id": id, "text": question.text, "passkey": passkey })
+        Asks::YesOrNo { passkey, labels } => {
+            json!({ "id": id, "text": question.text, "passkey": passkey, "labels": labels })
         }
         Asks::Pick(choices) => json!({ "id": id, "text": question.text, "choices": choices }),
+        Asks::Passphrase { prompt, error } => {
+            json!({ "id": id, "asks": "passphrase", "text": question.text, "prompt": prompt, "error": error })
+        }
+        Asks::Notice { ok } => {
+            json!({ "id": id, "text": question.text, "labels": { "ok": ok } })
+        }
     }
 }
 

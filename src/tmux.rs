@@ -9,6 +9,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::model::short_id;
+use crate::pinentry;
 
 const LAST_LINES_OF_A_DEAD_PANE: usize = 20;
 const CLIENT_GONE_WAIT: Duration = Duration::from_secs(2);
@@ -56,6 +57,11 @@ impl Tmux {
             .run(&["kill-session", "-t", &exact_session(session)])
             .await;
         let named = format!("AI_DEV_SESSION={session}");
+        let named_for_pinentry = format!(
+            "{}={}",
+            pinentry::USER_DATA,
+            pinentry::user_data_naming(session)
+        );
         let (cols, rows) = (
             DETACHED_SIZE.cols.to_string(),
             DETACHED_SIZE.rows.to_string(),
@@ -72,6 +78,8 @@ impl Tmux {
             "-d",
             "-e",
             &named,
+            "-e",
+            &named_for_pinentry,
             "-s",
             session,
             "-x",

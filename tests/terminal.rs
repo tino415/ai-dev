@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use ai_dev::auth::Auth;
 use ai_dev::core::Core;
 use ai_dev::model::*;
-use ai_dev::question::Question;
+use ai_dev::question::{Passphrase, Question, Reply};
 use ai_dev::tmux::strip_terminal_escapes;
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -407,4 +407,58 @@ async fn the_page_of_a_running_block_says_while_a_question_waits_in_its_session(
     asked.abort();
     let _ = asked.await;
     assert!(!page_of(&server, &path).await.contains(QUESTION_LINE));
+}
+
+#[tokio::test]
+async fn a_passphrase_typed_on_one_page_only_takes_the_bar_away_on_the_other() {
+    let server = server_with_a_running_shell().await;
+    let mut answering = server.open_terminal(ORIGIN, true, 80, 24).await.unwrap();
+    let mut watching = server.open_terminal(ORIGIN, true, 80, 24).await.unwrap();
+    for page in [&mut answering, &mut watching] {
+        next_state(page, "the page opened", |state| {
+            state.get("running_block").is_some()
+        })
+        .await;
+    }
+    let asked = tokio::spawn({
+        let core = Arc::clone(&server.core);
+        async move {
+            core.ask("sh", Question::passphrase("Unlock", "Passphrase", None))
+                .await
+        }
+    });
+    let is_a_question = |state: &Value| state.get("question").is_some();
+    let bar = next_state(&mut answering, "the bar", is_a_question).await;
+    let id = bar["question"]["id"].clone();
+    assert_eq!(
+        bar["question"],
+        json!({ "id": id, "asks": "passphrase", "text": "Unlock", "prompt": "Passphrase", "error": null })
+    );
+    assert_eq!(
+        next_state(&mut watching, "the same bar", is_a_question).await,
+        bar
+    );
+
+    answering
+        .send(Message::text(
+            json!({ "question": { "id": id, "passphrase": "correct horse" } }).to_string(),
+        ))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        next_state(&mut watching, "any frame after the answer", |_| true).await,
+        json!({ "question": { "id": id, "withdrawn": true } })
+    );
+    assert_eq!(
+        asked.await.unwrap(),
+        Ok(Reply::Passphrase(Passphrase("correct horse".into())))
+    );
+    server.core.stop_session("sh").await;
+    let last = next_state(&mut watching, "the session stopped", |state| {
+        assert!(!state.to_string().contains("correct horse"), "{state}");
+        state.get("session").is_some()
+    })
+    .await;
+    assert_eq!(last, json!({ "session": "stopped" }));
 }

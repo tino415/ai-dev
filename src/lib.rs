@@ -8,6 +8,7 @@ pub mod html;
 pub mod mcp;
 pub mod model;
 pub mod page_asks;
+pub mod pinentry;
 pub mod question;
 pub mod sessions;
 pub mod terminal_view;
