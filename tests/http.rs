@@ -195,6 +195,154 @@ async fn approving_and_releasing_endpoints_refuse_a_request_without_a_passkey_se
     assert_eq!(page.status(), 303);
 }
 
+const SECURITY_HEADERS: [(&str, &str); 5] = [
+    (
+        "content-security-policy",
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' ws://localhost:7471; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    ),
+    ("x-content-type-options", "nosniff"),
+    ("x-frame-options", "DENY"),
+    ("referrer-policy", "same-origin"),
+    ("cross-origin-opener-policy", "same-origin"),
+];
+
+#[tokio::test]
+async fn every_kind_of_answer_carries_the_security_headers() {
+    let s = server().await;
+    let signed_out = |path: &str| s.client.get(format!("{}{path}", s.base)).send();
+    let refused_write = s
+        .client
+        .post(format!("{}/sessions", s.base))
+        .header("cookie", s.signed_in_cookie())
+        .header("sec-fetch-site", "cross-site")
+        .send();
+
+    for (what, status, response) in [
+        ("the sign-in page", 200, signed_out("/login").await.unwrap()),
+        ("the Queue", 200, s.get_page("/").await),
+        (
+            "a static file",
+            200,
+            signed_out("/static/terminal.js").await.unwrap(),
+        ),
+        ("an unknown address", 404, s.get_page("/sessoins").await),
+        (
+            "the redirect to sign in",
+            303,
+            signed_out("/").await.unwrap(),
+        ),
+        ("a refused write", 403, refused_write.await.unwrap()),
+    ] {
+        assert_eq!(response.status(), status, "{what}");
+        for (name, value) in SECURITY_HEADERS {
+            let sent: Vec<_> = response.headers().get_all(name).iter().collect();
+            assert_eq!(sent, [value], "{name} of {what}");
+        }
+    }
+}
+
+impl Server {
+    async fn run_as_a_browser_sending(
+        &self,
+        block: &Block,
+        headers: &[(&'static str, &str)],
+    ) -> reqwest::Response {
+        let request = self
+            .client
+            .post(format!("{}/b/{}/run", self.base, block.id))
+            .header("cookie", self.signed_in_cookie())
+            .form(&[("note", "")]);
+        headers
+            .iter()
+            .fold(request, |request, (name, value)| {
+                request.header(*name, *value)
+            })
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_signed_in_write_from_another_site_is_refused_and_runs_nothing() {
+    let s = server_with_a_running_shell().await;
+    let block = s.propose("check", "echo checked");
+
+    for headers in [
+        [("sec-fetch-site", "same-site")],
+        [("sec-fetch-site", "cross-site")],
+        [("origin", "http://other.localhost:7471")],
+    ] {
+        let response = s.run_as_a_browser_sending(&block, &headers).await;
+
+        assert_eq!(response.status(), 403, "{headers:?}");
+        assert_eq!(
+            response.text().await.unwrap(),
+            "this request came from another site"
+        );
+        assert_eq!(s.core.block(&block.id).unwrap().state, BlockState::Pending);
+    }
+}
+
+#[tokio::test]
+async fn a_signed_in_write_from_ai_dev_itself_or_from_a_program_runs_the_block() {
+    let s = server_with_a_running_shell().await;
+
+    for (name, headers) in [
+        ("own-page", &[("sec-fetch-site", "same-origin")][..]),
+        ("typed-address", &[("sec-fetch-site", "none")][..]),
+        ("old-browser", &[("origin", "http://localhost:7471")][..]),
+        ("program", &[][..]),
+    ] {
+        let block = s.propose(name, "echo checked");
+
+        let response = s.run_as_a_browser_sending(&block, headers).await;
+
+        assert_eq!(response.status(), 303, "{name}");
+        s.wait_for_state(&block.id, BlockState::Finished).await;
+    }
+}
+
+#[tokio::test]
+async fn a_link_from_another_site_opens_the_queue() {
+    let s = server().await;
+
+    let response = s
+        .client
+        .get(format!("{}/", s.base))
+        .header("cookie", s.signed_in_cookie())
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
+async fn the_sign_in_and_enroll_pages_hold_no_inline_script() {
+    let s = server().await;
+    for path in ["/login", "/enroll"] {
+        let response = s.client.get(format!("{}{path}", s.base)).send();
+        let page = response.await.unwrap().text().await.unwrap();
+
+        assert!(
+            page.contains(
+                "<script src=\"/static/passkey.js\"></script><script src=\"/static/sign-in.js\"></script>"
+            ),
+            "{page}"
+        );
+        assert_eq!(page.matches("<script").count(), 2, "{page}");
+    }
+    let script = s
+        .client
+        .get(format!("{}/static/sign-in.js", s.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(script.status(), 200);
+}
+
 #[tokio::test]
 async fn an_mcp_call_without_the_static_token_is_refused() {
     let s = server().await;

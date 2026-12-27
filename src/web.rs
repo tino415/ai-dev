@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, RawQuery, Request, State};
-use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -134,6 +134,10 @@ pub fn router(app: App) -> Router {
             get(|| asset(SCRIPT, REVALIDATE, PASSKEY_CEREMONY.as_bytes())),
         )
         .route(
+            "/static/sign-in.js",
+            get(|| asset(SCRIPT, REVALIDATE, PASSKEY_SCRIPT.as_bytes())),
+        )
+        .route(
             "/static/manifest.webmanifest",
             get(|| asset("application/manifest+json", REVALIDATE, MANIFEST)),
         )
@@ -158,6 +162,14 @@ pub fn router(app: App) -> Router {
         .route("/auth/login/finish", post(login_finish))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(app.clone(), require_login))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            refuse_writes_from_other_sites,
+        ))
+        .layer(middleware::from_fn_with_state(
+            app.clone(),
+            with_security_headers,
+        ))
         .with_state(app)
 }
 
@@ -189,7 +201,7 @@ async fn require_login(State(app): State<App>, request: Request, next: Next) -> 
     if public || app.auth.is_logged_in(request.headers()) {
         return next.run(request).await;
     }
-    if request.method() == axum::http::Method::GET {
+    if request.method() == Method::GET {
         let uri = request
             .uri()
             .path_and_query()
@@ -201,6 +213,68 @@ async fn require_login(State(app): State<App>, request: Request, next: Next) -> 
     } else {
         (StatusCode::UNAUTHORIZED, "sign in with your passkey").into_response()
     }
+}
+
+const FROM_ANOTHER_SITE: &str = "this request came from another site";
+
+async fn refuse_writes_from_other_sites(
+    State(app): State<App>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if reads_only(request.method()) || sent_by_this_origin(request.headers(), app.core.origin()) {
+        return next.run(request).await;
+    }
+    (StatusCode::FORBIDDEN, FROM_ANOTHER_SITE).into_response()
+}
+
+fn reads_only(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+fn sent_by_this_origin(headers: &HeaderMap, origin: &str) -> bool {
+    let sent = |name: &str| headers.get(name).map(HeaderValue::as_bytes);
+    match (sent("sec-fetch-site"), sent("origin")) {
+        (Some(site), _) => site == b"same-origin" || site == b"none",
+        (None, Some(from)) => from == origin.as_bytes(),
+        (None, None) => true,
+    }
+}
+
+async fn with_security_headers(State(app): State<App>, request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let policy = content_security_policy(app.core.origin());
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_str(&policy).expect("the origin is header text"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        HeaderName::from_static("cross-origin-opener-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
+
+fn content_security_policy(origin: &str) -> String {
+    format!(
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; \
+connect-src 'self' {}; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        socket_origin(origin)
+    )
+}
+
+fn socket_origin(origin: &str) -> String {
+    origin.replacen("http", "ws", 1)
 }
 
 const SCRIPT: &str = "text/javascript; charset=utf-8";
@@ -1619,9 +1693,6 @@ async fn login_page() -> Html<String> {
         "<div class=\"signin\"><h2 class=\"sec\">Sign in</h2><div class=\"row\"><button id=\"go\" class=\"primary\">Sign in with passkey</button></div>\
 <span id=\"msg\" class=\"err mono\"></span><p class=\"policy\">First time? <a href=\"/enroll\">Enroll a passkey</a> \
 with a code from <code>ai-dev enroll</code>.</p></div>",
-        &format!(
-            "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>login().catch(e=>msg.textContent=e.message);"
-        ),
     ))
 }
 
@@ -1630,9 +1701,6 @@ async fn enroll_page() -> Html<String> {
         "Enroll",
         "<div class=\"signin\"><h2 class=\"sec\">Enroll a passkey</h2><div class=\"row\"><input id=\"code\" placeholder=\"code from ai-dev enroll\">\
 <button id=\"go\" class=\"primary\">Enroll</button></div><p id=\"msg\" class=\"err mono\"></p></div>",
-        &format!(
-            "{PASSKEY_CEREMONY}{PASSKEY_SCRIPT}\ngo.onclick=()=>enroll(code.value).catch(e=>msg.textContent=e.message);"
-        ),
     ))
 }
 

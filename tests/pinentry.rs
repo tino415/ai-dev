@@ -240,6 +240,19 @@ async fn getinfo_answers_what_gpg_agent_asks_at_the_opening() {
 }
 
 #[tokio::test]
+async fn the_environment_of_a_running_pinentry_cannot_be_read_by_its_own_user() {
+    let ai_dev = ai_dev_with_the_session_dev().await;
+    let agent = ScriptedAgent::start(&ai_dev).await;
+
+    let read = std::fs::read(format!("/proc/{}/environ", agent.pinentry.id().unwrap()));
+
+    assert_eq!(
+        read.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+}
+
+#[tokio::test]
 async fn what_gpg_agent_sends_for_a_new_passphrase_is_taken_and_any_other_command_is_not() {
     let ai_dev = ai_dev_with_the_session_dev().await;
     let mut agent = ScriptedAgent::start(&ai_dev).await;
