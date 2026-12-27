@@ -340,11 +340,11 @@ async fn keys_typed_on_the_page_go_into_the_running_block_and_mark_it() {
     let block = propose(
         &server.core,
         "answer",
-        "read -r answer; echo \"got $answer\"",
+        "echo as''king; read -r answer; echo \"got $answer\"",
     );
     server.core.approve_run(&block.id, None, None).unwrap();
-    next_state(&mut socket, "the block running", |state| {
-        state["running_block"] == json!(block.id)
+    screen_until(&mut socket, "the block asking", |screen| {
+        screen.contains("asking")
     })
     .await;
 
