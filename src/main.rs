@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ai_dev::auth::Auth;
+use ai_dev::auth::{Auth, origin_as_browsers_send_it};
 use ai_dev::core::Core;
 use ai_dev::page_asks;
 use ai_dev::pinentry;
@@ -50,6 +50,7 @@ fn exit_unless_ok(result: Result<(), String>) {
 }
 
 fn answer_as_pinentry(args: Vec<OsString>) -> Result<(), String> {
+    keep_memory_out_of_core_dumps()?;
     let data_dir = data_dir();
     let user_data = std::env::var(pinentry::USER_DATA).unwrap_or_default();
     let session = pinentry::session_named_in(&user_data);
@@ -114,13 +115,14 @@ fn data_dir() -> PathBuf {
         })
 }
 
-fn origin() -> String {
-    std::env::var("AI_DEV_ORIGIN").unwrap_or_else(|_| {
+fn origin() -> Result<String, String> {
+    let address = std::env::var("AI_DEV_ORIGIN").unwrap_or_else(|_| {
         format!(
             "http://localhost:{}",
             DEFAULT_LISTEN.rsplit(':').next().unwrap_or("7471")
         )
-    })
+    });
+    origin_as_browsers_send_it(&address).map_err(|error| format!("AI_DEV_ORIGIN: {error}"))
 }
 
 fn print_enroll_code() -> Result<(), String> {
@@ -162,9 +164,20 @@ fn agent_token_file() -> PathBuf {
         .unwrap_or_else(|| data_dir().join("agent_token"))
 }
 
+fn keep_memory_out_of_core_dumps() -> Result<(), String> {
+    match unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0 as libc::c_ulong) } {
+        0 => Ok(()),
+        _ => Err(format!(
+            "cannot switch core dumps off: {}",
+            std::io::Error::last_os_error()
+        )),
+    }
+}
+
 async fn serve() -> Result<(), String> {
+    keep_memory_out_of_core_dumps()?;
     let dir = data_dir();
-    let origin = origin();
+    let origin = origin()?;
     let socket = std::env::var("AI_DEV_TMUX_SOCKET").unwrap_or_else(|_| DEFAULT_TMUX_SOCKET.into());
     let core = Core::open(&dir, &origin, &socket)?;
     core.restore_detached_sizes().await;

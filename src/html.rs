@@ -400,12 +400,13 @@ pub fn blocks_page(title: &str, sub: &str, section: Section, layout: &str) -> St
     )
 }
 
-pub fn sign_in_page(title: &str, body: &str, script: &str) -> String {
+pub fn sign_in_page(title: &str, body: &str) -> String {
     document(
         title,
         Keyboard::CoversThePage,
         &format!(
-            "<header class=\"top\"><h1>ai-dev</h1></header><main class=\"page\">{body}</main>{}<script>{script}</script>",
+            "<header class=\"top\"><h1>ai-dev</h1></header><main class=\"page\">{body}</main>{}\
+<script src=\"/static/passkey.js\"></script><script src=\"/static/sign-in.js\"></script>",
             footer()
         ),
     )
@@ -663,7 +664,7 @@ mod tests {
 
     #[test]
     fn the_sign_in_page_has_no_menu() {
-        let html = sign_in_page("Sign in", "", "");
+        let html = sign_in_page("Sign in", "");
 
         assert!(!html.contains("<nav"));
     }

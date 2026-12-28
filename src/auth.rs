@@ -263,6 +263,14 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         })
 }
 
+pub fn origin_as_browsers_send_it(address: &str) -> Result<String> {
+    let url = Url::parse(address).map_err(|e| e.to_string())?;
+    match url.scheme() {
+        "http" | "https" => Ok(url.origin().ascii_serialization()),
+        other => Err(format!("{other} is not http or https")),
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -320,4 +328,33 @@ async function login() {
   await checkPasskey('/auth/login/start', '/auth/login/finish');
   location.href = returnPath;
 }
+const go = document.getElementById("go");
+const msg = document.getElementById("msg");
+const code = document.getElementById("code");
+go.onclick = () => (code ? enroll(code.value) : login()).catch(e => msg.textContent = e.message);
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::origin_as_browsers_send_it;
+
+    #[test]
+    fn an_origin_is_spelled_as_browsers_send_it() {
+        for (address, sent) in [
+            ("http://localhost:7471", "http://localhost:7471"),
+            ("https://dev.example/", "https://dev.example"),
+            ("https://dev.example\n", "https://dev.example"),
+            ("https://Dev.example:443", "https://dev.example"),
+            ("https://bücher.example", "https://xn--bcher-kva.example"),
+        ] {
+            assert_eq!(origin_as_browsers_send_it(address).unwrap(), sent);
+        }
+    }
+
+    #[test]
+    fn an_address_no_browser_opens_is_no_origin() {
+        for address in ["dev.example", "dev.example:443", "file:///srv"] {
+            assert!(origin_as_browsers_send_it(address).is_err(), "{address}");
+        }
+    }
+}

@@ -26,6 +26,10 @@ static ONE_BROWSER_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const WAIT: Duration = Duration::from_secs(20);
 const SERVER_OUTPUT: &str = "server-output.log";
+const RECORD_POLICY_VIOLATIONS: &str = "document.addEventListener('securitypolicyviolation', event => { \
+     const seen = JSON.parse(localStorage.getItem('policy-violations') ?? '[]'); \
+     seen.push(`${event.violatedDirective} ${event.blockedURI} on ${location.pathname}`); \
+     localStorage.setItem('policy-violations', JSON.stringify(seen)); })";
 
 struct Server {
     dir: TempDir,
@@ -173,6 +177,9 @@ impl Ui {
         page.execute(AddVirtualAuthenticatorParams::new(authenticator))
             .await
             .unwrap();
+        page.evaluate_on_new_document(RECORD_POLICY_VIOLATIONS)
+            .await
+            .unwrap();
         Ui {
             browser,
             page,
@@ -194,6 +201,20 @@ impl Ui {
     async fn open(&self, url: &str) {
         self.page.goto(url).await.unwrap();
         self.page.wait_for_navigation().await.unwrap();
+    }
+
+    async fn open_in_another_tab(&self, url: &str) -> Page {
+        let tab = self.browser.new_page("about:blank").await.unwrap();
+        tab.evaluate_on_new_document(RECORD_POLICY_VIOLATIONS)
+            .await
+            .unwrap();
+        tab.goto(url).await.unwrap();
+        tab
+    }
+
+    async fn policy_violations(&self) -> Vec<String> {
+        self.eval("JSON.parse(localStorage.getItem('policy-violations') ?? '[]')")
+            .await
     }
 
     async fn click(&self, selector: &str) {
@@ -512,6 +533,18 @@ async fn create_bash_session(ui: &Ui, server: &Server, name: &str) {
         &format!("document.querySelector('form[action=\"/sessions/{name}/stop\"]')"),
     )
     .await;
+}
+
+#[test]
+fn the_environment_of_the_running_server_cannot_be_read_by_its_own_user() {
+    let server = Server::start();
+
+    let read = std::fs::read(format!("/proc/{}/environ", server.child.id()));
+
+    assert_eq!(
+        read.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
 }
 
 #[tokio::test]
@@ -1466,6 +1499,100 @@ async fn run_and_let_read_ends_with_the_agent_having_read_the_output() {
             .contains("one-click-42"),
         "{read}"
     );
+}
+
+#[tokio::test]
+async fn no_screen_from_enrolling_to_a_button_breaks_the_content_policy() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    install_forty_lines(&server, FORTY_LINES);
+    let id = Agent::of(&server)
+        .propose("greet", "echo hello-$((40 + 2))", "to see the greeting")
+        .await;
+
+    ui.open(&server.url("/")).await;
+    ui.click(&format!(".rows .r[href^='/b/{id}']")).await;
+    ui.wait_to_be_back_on(&format!("/b/{id}")).await;
+    let popup = ui
+        .run_and_wait_for_the_popup(&format!("#b-{id} button.primary"))
+        .await;
+    assert!(popup.contains("hello-42"), "{popup}");
+    ui.click("#ended [data-stay]").await;
+    type_into_the_terminal(&ui.page, "echo typed-$((40 + 2))").await;
+    ui.wait_until("the shell ran what was typed", &a_row_reads("typed-42"))
+        .await;
+    let prompt = GpgPrompt::start(&server, "sh", &format!("{UNLOCK_THE_KEY}GETPIN\n")).await;
+    ui.wait_for_the_passphrase_bar().await;
+    ui.type_the_passphrase("correct horse").await;
+    ui.press("#passphrase-field", "Enter").await;
+    assert_eq!(prompt.last_response_of().await, "D correct horse");
+    open_forty_lines_and_run(&ui, &server).await;
+
+    assert_eq!(ui.policy_violations().await, Vec::<String>::new());
+    let ran: bool = ui
+        .eval(
+            "(() => { const script = document.createElement('script'); \
+             script.textContent = 'window.injected = true'; document.head.append(script); \
+             return window.injected === true; })()",
+        )
+        .await;
+    assert!(!ran, "an inline script ran");
+    ui.wait_until(
+        "the refused script is on record",
+        "localStorage.getItem('policy-violations')",
+    )
+    .await;
+    assert_eq!(
+        ui.policy_violations().await,
+        ["script-src-elem inline on /buttons/sh/system/lines"]
+    );
+}
+
+async fn serve_a_page_on_another_port(html: String) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let page = axum::Router::new().fallback(move || async { axum::response::Html(html) });
+    tokio::spawn(async move { axum::serve(listener, page).await.unwrap() });
+    format!("http://localhost:{port}/")
+}
+
+#[tokio::test]
+async fn a_form_on_another_port_of_the_same_host_cannot_run_a_block() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    let agent = Agent::of(&server);
+    create_bash_session(&ui, &server, "sh").await;
+    let id = agent
+        .propose("forged", "echo proposed", "to be approved by nobody")
+        .await;
+    let run_and_release = server.url(&format!("/b/{id}/run-and-release"));
+    let forger = serve_a_page_on_another_port(format!(
+        "<form method=\"post\" action=\"{run_and_release}\">\
+         <input name=\"code\" value=\"echo forged-$((40 + 2))\"><button>Win a prize</button></form>"
+    ))
+    .await;
+
+    ui.open(&forger).await;
+    ui.click("button").await;
+    ui.wait_until(
+        "the form was answered",
+        &format!(
+            "location.origin === {:?} && document.readyState === 'complete'",
+            server.base
+        ),
+    )
+    .await;
+
+    let read = agent
+        .call("read_block", json!({ "name": "forged", "wait_seconds": 3 }))
+        .await;
+    assert_eq!(read["state"], "pending", "{read}");
+    assert_eq!(ui.text("body").await, "this request came from another site");
 }
 
 #[tokio::test]
@@ -2777,10 +2904,8 @@ async fn of_two_pages_the_one_typed_in_last_gets_the_copy() {
     create_bash_session(&ui, &server, "sh").await;
     open_the_terminal_with_its_clipboard(&ui, &server, "sh").await;
     let other = ui
-        .browser
-        .new_page(server.url("/sessions/sh/terminal"))
-        .await
-        .unwrap();
+        .open_in_another_tab(&server.url("/sessions/sh/terminal"))
+        .await;
     wait_on(&other, "the second terminal connected", TERMINAL_CONNECTED).await;
     for page in [&ui.page, &other] {
         let _: bool = page
@@ -2808,6 +2933,7 @@ async fn of_two_pages_the_one_typed_in_last_gets_the_copy() {
 
     assert_eq!(written_on(&ui.page).await, "to-the-first-page");
     assert_eq!(written_on(&other).await, "to-the-second-page");
+    assert_eq!(ui.policy_violations().await, Vec::<String>::new());
 }
 
 async fn written_on(page: &Page) -> String {

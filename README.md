@@ -26,6 +26,13 @@ to its host, so use one origin only: the tailnet address, not a second `.localho
 Links from chat open with your existing session cookie (`SameSite=Lax`). If you need to sign in or
 enroll a passkey, the browser returns to the original local path and query.
 
+Every page answers with a content security policy: scripts run from ai-dev's own files only, and no
+other page can show ai-dev in a frame. A write is refused with 403 when the browser says it came from
+another site, another app on the same domain included; a program that sends neither `Sec-Fetch-Site`
+nor `Origin` is taken as before. `/mcp` takes no login cookie and gets neither: its token guards it.
+`ai-dev serve` and `ai-dev pinentry` leave no core dump and cannot be attached with a debugger; the stock
+pinentry that `--otherwise` runs is as it was.
+
 New sessions run your login shell with `-l`, so tools and their auth plugins resolve as in your terminal.
 
 The NixOS module (`services.ai-dev`) writes a random agent token once under `/var/lib/ai-dev` and installs a
