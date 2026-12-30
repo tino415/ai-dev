@@ -183,7 +183,15 @@ After an interrupt the end marker is typed again in every session.
 A running session's `Terminal ↗` link, in Queue and on the Sessions page, opens `/sessions/<name>/terminal`
 in a new tab: a live xterm.js view of the session. Typing works as in `tmux attach`. While a block or a button runs,
 the line under the name says so, such as `Block sign-release is running here: what you type goes into its output.`,
-and its Interrupt sends Ctrl-C.
+and its Interrupt sends Ctrl-C, also while you are scrolled up.
+
+The wheel or a finger drag scrolls through the last 2000 lines of the session, and the top right corner shows the
+place, such as `[5/177]`. Scrolling down, typing on a page, a key of the key row and a change of the terminal's size
+go back to the newest line, so what you type arrives whole. The place belongs to the session: every page and
+`tmux attach` on it scroll together, and closing the last page goes back to the newest line. In `tmux attach` itself
+`q` goes back, as in any tmux, and so it does for a view opened with tmux's own keys. A full-screen program such as
+`less` gets arrow keys instead, one per line, and a program that reads the mouse itself, such as `htop`, gets the wheel. A
+scroll does not count as typing into a running block. A mouse drag selects text in the browser.
 
 Run on a block or a button in a running session opens this page in the same tab. The block starts once the page has
 sized the session to your screen, or after 5 seconds without one, so a dialog it opens draws to fit; a block a

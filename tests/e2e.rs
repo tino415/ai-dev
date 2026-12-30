@@ -10,7 +10,9 @@ use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetFocusEmulationEnabledParams, SetUserAgentOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{
-    DispatchKeyEventParams, DispatchKeyEventType, ImeSetCompositionParams, InsertTextParams,
+    DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
+    DispatchTouchEventParams, DispatchTouchEventType, ImeSetCompositionParams, InsertTextParams,
+    MouseButton, TouchPoint,
 };
 use chromiumoxide::cdp::browser_protocol::web_authn::{
     AddVirtualAuthenticatorParams, AuthenticatorProtocol, AuthenticatorTransport, EnableParams,
@@ -72,22 +74,26 @@ impl Server {
         let port = free_port();
         let socket = format!("aidev-e2e-{port}");
         std::fs::write(dir.path().join("agent_token"), "e2e-agent-token").unwrap();
-        let output = std::fs::File::create(dir.path().join(SERVER_OUTPUT)).unwrap();
         let mut server = Server {
-            child: Command::new(env!("CARGO_BIN_EXE_ai-dev"))
-                .arg("serve")
-                .env_clear()
-                .envs(unit_environment(&dir, port, &socket))
-                .stdout(output.try_clone().unwrap())
-                .stderr(output)
-                .spawn()
-                .unwrap(),
+            child: serve(&dir, port, &socket),
             dir,
             socket,
             base: format!("http://localhost:{port}"),
         };
         server.wait_until_listening(port);
         server
+    }
+
+    fn restart(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        let port = self.port();
+        self.child = serve(&self.dir, port, &self.socket);
+        self.wait_until_listening(port);
+    }
+
+    fn port(&self) -> u16 {
+        self.base.rsplit(':').next().unwrap().parse().unwrap()
     }
 
     fn wait_until_listening(&mut self, port: u16) {
@@ -104,11 +110,10 @@ impl Server {
     }
 
     fn enroll_code(&self) -> String {
-        let port = self.base.rsplit(':').next().unwrap().parse().unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_ai-dev"))
             .arg("enroll")
             .env_clear()
-            .envs(unit_environment(&self.dir, port, &self.socket))
+            .envs(unit_environment(&self.dir, self.port(), &self.socket))
             .output()
             .unwrap();
         assert!(
@@ -122,6 +127,18 @@ impl Server {
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
+}
+
+fn serve(dir: &TempDir, port: u16, socket: &str) -> Child {
+    let output = std::fs::File::create(dir.path().join(SERVER_OUTPUT)).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_ai-dev"))
+        .arg("serve")
+        .env_clear()
+        .envs(unit_environment(dir, port, socket))
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap()
 }
 
 fn unit_environment(dir: &TempDir, port: u16, socket: &str) -> Vec<(String, String)> {
@@ -864,28 +881,47 @@ async fn the_page_terminal_draws_in_a_monospace_font() {
     );
 }
 
-async fn window_height(server: &Server) -> u64 {
+async fn tmux(server: &Server, args: &[&str]) -> String {
     let output = tokio::process::Command::new("tmux")
-        .args([
-            "-L",
-            &server.socket,
-            "display",
-            "-p",
-            "-t",
-            "=sh:",
-            "#{window_height}",
-        ])
+        .args(["-L", &server.socket])
+        .args(args)
         .output()
         .await
         .unwrap();
     assert!(
         output.status.success(),
-        "tmux display: {}",
+        "tmux {args:?}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .trim()
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+async fn pane_of(server: &Server, session: &str, format: &str) -> String {
+    tmux(
+        server,
+        &["display", "-p", "-t", &format!("={session}:"), format],
+    )
+    .await
+}
+
+async fn wait_for_the_pane(server: &Server, format: &str, expected: &str) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let now = pane_of(server, "sh", format).await;
+        if now == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{format} stayed {now}, expected {expected}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn window_height(server: &Server) -> u64 {
+    pane_of(server, "sh", "#{window_height}")
+        .await
         .parse()
         .unwrap()
 }
@@ -4181,4 +4217,517 @@ async fn screenshots_of_terminal_gpg_confirm() {
         A_QUESTION_SHOWS,
     )
     .await;
+}
+
+const NOTCH: f64 = 120.0;
+const FIRST_ROW_NUMBER: &str =
+    "parseInt(document.querySelector('.xterm-rows > div').textContent, 10)";
+const PRINT_200_LINES: &str = "seq 1 200";
+
+async fn open_the_terminal_over_200_lines(ui: &Ui, server: &Server) {
+    create_bash_session(ui, server, "sh").await;
+    open_the_terminal(ui, server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    type_into_the_terminal(&ui.page, PRINT_200_LINES).await;
+    ui.wait_until("200 lines printed", &a_row_reads("200"))
+        .await;
+    ui.wait_until("the prompt after the lines", A_PROMPT_IS_THE_LAST_LINE)
+        .await;
+}
+
+const A_PROMPT_IS_THE_LAST_LINE: &str = "(() => { \
+     const written = [...document.querySelectorAll('.xterm-rows > div')].slice(0, -1) \
+       .map(row => row.textContent.trim()).filter(Boolean); \
+     return written.at(-1).endsWith('$'); })()";
+
+async fn last_line_of_the_pane(server: &Server) -> String {
+    tmux(server, &["capture-pane", "-p", "-t", "=sh:"])
+        .await
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .trim_end()
+        .to_string()
+}
+
+impl Ui {
+    async fn middle_of_the_terminal(&self) -> (f64, f64) {
+        self.eval(
+            "(() => { const box = document.querySelector('.xterm-screen').getBoundingClientRect(); \
+             return [box.left + box.width / 2, box.top + box.height / 2]; })()",
+        )
+        .await
+    }
+
+    async fn turn_the_wheel(&self, delta: f64) {
+        let (x, y) = self.middle_of_the_terminal().await;
+        self.page
+            .execute(
+                DispatchMouseEventParams::builder()
+                    .r#type(DispatchMouseEventType::MouseWheel)
+                    .x(x)
+                    .y(y)
+                    .delta_x(0.0)
+                    .delta_y(delta)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn touch(&self, kind: DispatchTouchEventType, x: f64, y: f64) {
+        self.touch_with_fingers(kind, &[(x, y)]).await;
+    }
+
+    async fn touch_with_fingers(&self, kind: DispatchTouchEventType, fingers: &[(f64, f64)]) {
+        let points = fingers.iter().enumerate().map(|(id, (x, y))| {
+            TouchPoint::builder()
+                .x(*x)
+                .y(*y)
+                .id(id as f64)
+                .build()
+                .unwrap()
+        });
+        self.page
+            .execute(
+                DispatchTouchEventParams::builder()
+                    .r#type(kind)
+                    .touch_points(points)
+                    .build()
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn drag_a_finger(&self, pixels: f64) {
+        const MOVES: usize = 10;
+        let (x, middle) = self.middle_of_the_terminal().await;
+        let start = middle - pixels / 2.0;
+        self.touch(DispatchTouchEventType::TouchStart, x, start)
+            .await;
+        for step in 1..=MOVES {
+            let y = start + pixels * step as f64 / MOVES as f64;
+            self.touch(DispatchTouchEventType::TouchMove, x, y).await;
+        }
+    }
+
+    async fn press_drag_and_release_the_mouse(&self, from: (f64, f64), to: (f64, f64)) {
+        for (kind, (x, y)) in [
+            (DispatchMouseEventType::MousePressed, from),
+            (DispatchMouseEventType::MouseMoved, to),
+            (DispatchMouseEventType::MouseReleased, to),
+        ] {
+            self.page
+                .execute(
+                    DispatchMouseEventParams::builder()
+                        .r#type(kind)
+                        .x(x)
+                        .y(y)
+                        .button(MouseButton::Left)
+                        .buttons(1)
+                        .click_count(1)
+                        .build()
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_wheel_turn_shows_older_lines_and_leaves_the_prompt_empty() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let first_row: i64 = ui.eval(FIRST_ROW_NUMBER).await;
+
+    ui.turn_the_wheel(-NOTCH).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let prompt = last_line_of_the_pane(&server).await;
+    assert!(prompt.ends_with('$'), "the prompt line reads {prompt:?}");
+    ui.wait_until(
+        "older lines show",
+        &format!("{FIRST_ROW_NUMBER} < {first_row}"),
+    )
+    .await;
+
+    ui.turn_the_wheel(10.0 * NOTCH).await;
+    wait_for_the_pane(&server, "#{pane_in_mode}", "0").await;
+}
+
+#[tokio::test]
+async fn a_key_right_after_a_wheel_turn_ends_on_the_newest_line() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+
+    let _: bool = ui
+        .eval(
+            "(() => { const wheel = () => document.querySelector('.xterm').dispatchEvent( \
+               new WheelEvent('wheel', { deltaMode: 1, deltaY: -3, bubbles: true, cancelable: true })); \
+             wheel(); wheel(); \
+             document.querySelector('#keys [data-key=\"~\"]').click(); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let prompt = last_line_of_the_pane(&server).await;
+    assert!(prompt.ends_with("$ ~"), "the prompt line reads {prompt:?}");
+    assert_eq!(pane_of(&server, "sh", "#{pane_in_mode}").await, "0");
+}
+
+#[tokio::test]
+async fn a_key_stops_a_wheel_that_glides_on() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let first_row: i64 = ui.eval(FIRST_ROW_NUMBER).await;
+
+    let _: bool = ui
+        .eval(
+            "(async () => { const glide = async () => { for (let turn = 0; turn < 20; turn++) { \
+               document.querySelector('.xterm').dispatchEvent( \
+                 new WheelEvent('wheel', { deltaMode: 1, deltaY: -1, bubbles: true, cancelable: true })); \
+               await new Promise(done => setTimeout(done, 16)); } }; \
+             await glide(); \
+             document.querySelector('#keys [data-key=\"~\"]').click(); \
+             await glide(); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(pane_of(&server, "sh", "#{pane_in_mode}").await, "0");
+
+    ui.turn_the_wheel(-120.0).await;
+    ui.wait_until(
+        "a new turn of the wheel shows older lines",
+        &format!("{FIRST_ROW_NUMBER} < {first_row}"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_wheel_turn_with_no_history_keeps_new_lines_showing() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    type_into_the_terminal(&ui.page, "echo early; sleep 3; echo late").await;
+    ui.wait_until("the first line", &a_row_reads("early")).await;
+    assert_eq!(pane_of(&server, "sh", "#{history_size}").await, "0");
+
+    ui.turn_the_wheel(-NOTCH).await;
+
+    ui.wait_until("the line printed after the turn", &a_row_reads("late"))
+        .await;
+}
+
+#[tokio::test]
+async fn a_finger_drag_shows_older_lines() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let first_row: i64 = ui.eval(FIRST_ROW_NUMBER).await;
+
+    ui.drag_a_finger(200.0).await;
+
+    ui.wait_until(
+        "older lines show",
+        &format!("{FIRST_ROW_NUMBER} < {first_row}"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_finger_put_down_elsewhere_starts_a_drag_of_its_own() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+
+    let _: bool = ui
+        .eval(
+            "(() => { const target = document.querySelector('.xterm'); \
+             const send = (type, ...heights) => { \
+               const touches = heights.map(clientY => new Touch({ identifier: 0, target, clientX: 100, clientY })); \
+               target.dispatchEvent(new TouchEvent(type, { \
+                 touches, changedTouches: touches, bubbles: true, cancelable: true })); }; \
+             send('touchstart', 100); send('touchmove', 101); send('touchend'); \
+             send('touchstart', 500); send('touchmove', 501); send('touchend'); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_eq!(pane_of(&server, "sh", "#{pane_in_mode}").await, "0");
+}
+
+#[tokio::test]
+async fn a_finger_scrolls_while_a_thumb_rests_on_the_key_row() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let first_row: i64 = ui.eval(FIRST_ROW_NUMBER).await;
+    let (x, y) = ui.middle_of_the_terminal().await;
+    let thumb: (f64, f64) = ui
+        .eval(
+            "(() => { const box = document.querySelector('#keys').getBoundingClientRect(); \
+             return [box.left + 2, box.top + 2]; })()",
+        )
+        .await;
+
+    ui.touch_with_fingers(DispatchTouchEventType::TouchStart, &[thumb])
+        .await;
+    ui.touch_with_fingers(DispatchTouchEventType::TouchStart, &[thumb, (x, y)])
+        .await;
+    ui.touch_with_fingers(DispatchTouchEventType::TouchMove, &[thumb, (x, y + 200.0)])
+        .await;
+
+    ui.wait_until(
+        "older lines show",
+        &format!("{FIRST_ROW_NUMBER} < {first_row}"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_fast_finger_drag_stays_the_pages() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let _: bool = ui
+        .eval(
+            "(() => { window.cancelable = []; \
+             document.addEventListener('touchmove', event => window.cancelable.push(event.cancelable), true); \
+             return true; })()",
+        )
+        .await;
+
+    let (x, middle) = ui.middle_of_the_terminal().await;
+    let start = middle - 200.0;
+    ui.touch(DispatchTouchEventType::TouchStart, x, start).await;
+    let sideways_within_a_row = (x + 30.0, start + 5.0);
+    let then_down = [100.0, 200.0, 300.0, 400.0].map(|moved| (x + 30.0, start + moved));
+    for (x, y) in std::iter::once(sideways_within_a_row).chain(then_down) {
+        ui.touch(DispatchTouchEventType::TouchMove, x, y).await;
+    }
+
+    ui.wait_until(
+        "the page got the moves of the finger",
+        "window.cancelable.length > 4",
+    )
+    .await;
+    let cancelable: Vec<bool> = ui.eval("window.cancelable").await;
+    assert!(!cancelable.contains(&false), "{cancelable:?}");
+}
+
+#[tokio::test]
+async fn a_wheel_and_a_finger_scroll_less() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    let lines = server.dir.path().join("lines");
+    std::fs::write(
+        &lines,
+        (1..=200).map(|n| format!("{n}\n")).collect::<String>(),
+    )
+    .unwrap();
+    type_into_the_terminal(
+        &ui.page,
+        &format!("LESS= {} {}", on_path("less").display(), lines.display()),
+    )
+    .await;
+    ui.wait_until("less opened", &format!("{FIRST_ROW_NUMBER} === 1"))
+        .await;
+
+    ui.turn_the_wheel(NOTCH).await;
+    ui.wait_until("the wheel moved less", &format!("{FIRST_ROW_NUMBER} > 1"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let after_the_wheel: i64 = ui.eval(FIRST_ROW_NUMBER).await;
+    ui.drag_a_finger(-200.0).await;
+
+    ui.wait_until(
+        "the finger moved less",
+        &format!("{FIRST_ROW_NUMBER} > {after_the_wheel}"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_wheel_turn_over_a_running_block_stays_out_of_its_output() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    let id = Agent::of(&server)
+        .propose("counts", "echo start; sleep 4; echo end", "to wait")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until("the block started", &a_row_reads("start"))
+        .await;
+
+    for _ in 0..3 {
+        ui.turn_the_wheel(-NOTCH).await;
+    }
+    ui.wait_for_the_popup().await;
+
+    assert_eq!(ui.text("#ended pre.out").await.trim(), "start\nend");
+}
+
+#[tokio::test]
+async fn a_mouse_drag_still_selects_in_the_browser() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    type_into_the_terminal(&ui.page, "echo select''-me").await;
+    ui.wait_until("the line to select", &a_row_reads("select-me"))
+        .await;
+    let (left, right, y): (f64, f64, f64) = ui
+        .eval(
+            "(() => { const row = [...document.querySelectorAll('.xterm-rows > div')] \
+               .find(row => row.textContent.trim() === 'select-me'); \
+             const letters = row.querySelector('span').getBoundingClientRect(); \
+             return [letters.left, letters.right, letters.top + letters.height / 2]; })()",
+        )
+        .await;
+
+    ui.press_drag_and_release_the_mouse((left + 1.0, y), (right - 1.0, y))
+        .await;
+
+    let copied: String = ui
+        .eval(
+            "(() => { const copy = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), bubbles: true }); \
+             document.querySelector('.xterm').dispatchEvent(copy); \
+             return copy.clipboardData.getData('text/plain'); })()",
+        )
+        .await;
+    assert_eq!(copied, "select-me");
+}
+
+const WHEEL_REPORTS: &str =
+    "(document.querySelector('.xterm-rows').textContent.match(/\\^\\[\\[<64;/g) ?? []).length";
+
+#[tokio::test]
+async fn a_program_that_reads_the_mouse_gets_the_wheel() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    type_into_the_terminal(
+        &ui.page,
+        "clear; printf '\\e[?1000h\\e[?1006h'; echo reads; cat -v",
+    )
+    .await;
+    ui.wait_until("the program reads the mouse", &a_row_reads("reads"))
+        .await;
+
+    ui.turn_the_wheel(-NOTCH).await;
+    ui.wait_until("the program got the wheel", &format!("{WHEEL_REPORTS} > 0"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let from_the_wheel: u32 = ui.eval(WHEEL_REPORTS).await;
+    ui.drag_a_finger(100.0).await;
+
+    ui.wait_until(
+        "the program got the finger as a wheel",
+        &format!("{WHEEL_REPORTS} > {from_the_wheel}"),
+    )
+    .await;
+    assert_eq!(pane_of(&server, "sh", "#{pane_in_mode}").await, "0");
+}
+
+#[tokio::test]
+async fn a_restart_leaves_no_session_scrolled() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (mut server, ui) = signed_in().await;
+    for session in ["sh", "folderless"] {
+        create_bash_session(&ui, &server, session).await;
+        tmux(&server, &["copy-mode", "-t", &format!("={session}:")]).await;
+        assert_eq!(pane_of(&server, session, "#{pane_in_mode}").await, "1");
+    }
+    std::fs::remove_dir_all(server.dir.path().join("sessions/folderless")).unwrap();
+
+    server.restart();
+
+    for session in ["sh", "folderless"] {
+        assert_eq!(
+            pane_of(&server, session, "#{pane_in_mode}").await,
+            "0",
+            "{session} stayed scrolled"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_scrolled() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0, PHONE.1, 1.0, false,
+        ))
+        .await
+        .unwrap();
+    open_the_terminal(&ui, &server, "sh").await;
+    type_into_the_terminal(
+        &ui.page,
+        &format!("tmux set status off; PS1='$ '; clear; {PRINT_200_LINES}"),
+    )
+    .await;
+    ui.wait_until("200 lines printed", &a_row_reads("200"))
+        .await;
+
+    ui.drag_a_finger(300.0).await;
+    wait_for_the_pane(&server, "#{pane_in_mode}", "1").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    ui.screenshot_at(&server, "terminal-scrolled", PHONE.0, PHONE.1)
+        .await;
 }
