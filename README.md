@@ -193,6 +193,20 @@ go back to the newest line, so what you type arrives whole. The place belongs to
 `less` gets arrow keys instead, one per line, and a program that reads the mouse itself, such as `htop`, gets the wheel. A
 scroll does not count as typing into a running block. A mouse drag selects text in the browser.
 
+View opens a bar over the terminal; a tap on the terminal or on View closes it, and in full screen a tap on ⋯. The device keeps the text size and
+the key row's setting for all its sessions.
+
+- A− and A+ change the text size, from 8 to 24. It starts at 13.
+- Keys sets the key row to auto, on or off. On auto the row comes and goes with the on-screen keyboard, which the page
+  knows from its own height. It cannot see a floating or split keyboard, so set Keys to on for one, and a split screen
+  can look like a keyboard, so set Keys to off there. On a device with no touch screen the row stays away until you
+  set Keys to on.
+- Full screen hides the name row and the bars of the browser and Android. A small ⋯ at the right edge opens the same
+  bar, where Full screen is blue: tap it to leave. When Android, or a swipe down on an iPad, brings the bars back, the
+  name row stays hidden and the button is no longer blue: one tap hides the bars again. On an iPhone it hides the name
+  row only. A reload, a stopped session and a dropped connection end full screen. Esc on a physical keyboard goes to the terminal in Chrome on
+  computers and from Android 16 QPR2 on; on an older Android the first Esc brings the bars back.
+
 Run on a block or a button in a running session opens this page in the same tab. The block starts once the page has
 sized the session to your screen, or after 5 seconds without one, so a dialog it opens draws to fit; a block a
 session runs on its own starts at once. When it ends, a popup over the terminal shows its output. An agent's block
@@ -200,8 +214,9 @@ offers Let agent read and Keep hidden; your own block offers Back to the block, 
 takes you back to the page you tapped Run on, and Stay in the terminal closes the popup. While a page terminal is open the session fits the page;
 after the last one closes it goes back to 220×50, also when ai-dev starts again. A program that redraws on resize
 (`top`, `less`, a readline prompt) puts that redraw into a running block's output when a page terminal opens or
-closes, and on Android when the keyboard opens or closes: the terminal page asks the browser to shrink it above the
-keyboard, which keeps the key row in reach there; iOS ignores that and covers it. An open page terminal is an
+closes, when you change the text size, when the key row comes or goes, when you enter or leave full screen, and on
+Android when the keyboard opens or closes: the terminal page asks the browser to shrink it above the keyboard, and the
+key row that comes with the keyboard stays in reach there; iOS ignores that and covers it. An open page terminal is an
 attached client, so the session does not idle out meanwhile. Secrets show unmasked there, as in `tmux attach`; no
 agent reads this channel. The page talks to a tmux client the server runs under a PTY, over a WebSocket that needs
 the passkey login and refuses a page from any origin but `AI_DEV_ORIGIN`.

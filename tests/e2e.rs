@@ -7,7 +7,8 @@ use chromiumoxide::cdp::browser_protocol::browser::{
     PermissionDescriptor, PermissionSetting, SetPermissionParams,
 };
 use chromiumoxide::cdp::browser_protocol::emulation::{
-    SetDeviceMetricsOverrideParams, SetFocusEmulationEnabledParams, SetUserAgentOverrideParams,
+    SetDeviceMetricsOverrideParams, SetFocusEmulationEnabledParams, SetTouchEmulationEnabledParams,
+    SetUserAgentOverrideParams,
 };
 use chromiumoxide::cdp::browser_protocol::input::{
     DispatchKeyEventParams, DispatchKeyEventType, DispatchMouseEventParams, DispatchMouseEventType,
@@ -1074,6 +1075,7 @@ async fn on_android_a_tap_on_the_key_row_ends_the_word_so_its_autocorrect_erases
         "document.getElementById('terminal').dataset.state === 'connected'",
     )
     .await;
+    ui.set_the_key_row_to("on").await;
     ui.click(".xterm").await;
     ui.page
         .execute(ImeSetCompositionParams::new("ech", 3, 3))
@@ -1240,6 +1242,7 @@ async fn on_a_phone_the_key_row_sits_inside_the_window_below_the_terminal() {
         "document.getElementById('terminal').dataset.state === 'connected'",
     )
     .await;
+    ui.set_the_key_row_to("on").await;
 
     let layout: Value = ui
         .eval(
@@ -1289,6 +1292,7 @@ async fn on_a_phone_the_key_row_sits_above_a_keyboard_that_only_shrinks_the_visi
         "document.getElementById('keys').getBoundingClientRect().bottom <= 500",
     )
     .await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
 }
 
 #[tokio::test]
@@ -4087,6 +4091,7 @@ async fn the_key_row_types_into_the_passphrase_and_its_esc_cancels() {
     let (server, ui) = signed_in().await;
     create_bash_session(&ui, &server, "sh").await;
     open_the_terminal(&ui, &server, "sh").await;
+    ui.set_the_key_row_to("on").await;
 
     let typed = GpgPrompt::start(&server, "sh", "GETPIN\n").await;
     ui.wait_for_the_passphrase_bar().await;
@@ -4488,6 +4493,7 @@ async fn a_finger_scrolls_while_a_thumb_rests_on_the_key_row() {
     let (server, ui) = signed_in().await;
     on_a_phone(&ui).await;
     open_the_terminal_over_200_lines(&ui, &server).await;
+    ui.set_the_key_row_to("on").await;
     let first_row: i64 = ui.eval(FIRST_ROW_NUMBER).await;
     let (x, y) = ui.middle_of_the_terminal().await;
     let thumb: (f64, f64) = ui
@@ -4729,5 +4735,587 @@ async fn screenshots_of_terminal_scrolled() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     ui.screenshot_at(&server, "terminal-scrolled", PHONE.0, PHONE.1)
+        .await;
+}
+
+const NO_VIEW_BAR_SHOWS: &str = "document.getElementById('view-bar').hidden";
+const THE_KEY_ROW_SHOWS: &str =
+    "document.getElementById('keys').getBoundingClientRect().height > 0";
+const NO_KEY_ROW_SHOWS: &str =
+    "document.getElementById('keys').getBoundingClientRect().height === 0";
+const THE_NAME_ROW_SHOWS: &str =
+    "document.querySelector('.thead').getBoundingClientRect().height > 0";
+const NO_NAME_ROW_SHOWS: &str =
+    "document.querySelector('.thead').getBoundingClientRect().height === 0";
+const THE_BROWSER_IS_FULL: &str = "document.fullscreenElement === document.documentElement";
+const THE_BROWSER_IS_NOT_FULL: &str = "document.fullscreenElement === null";
+const FULL_SCREEN_IS_BLUE: &str =
+    "document.getElementById('full-screen').classList.contains('primary')";
+const RECORD_SIZES_SENT: &str = "(() => { window.sizes = []; \
+     const send = WebSocket.prototype.send; \
+     WebSocket.prototype.send = function (data) { \
+       if (typeof data === 'string' && JSON.parse(data).resize) window.sizes.push(data); \
+       return send.call(this, data); }; return true; })()";
+const LONGER_THAN_A_RESIZE_SETTLES: Duration = Duration::from_millis(500);
+
+const KEY_ROW_SETTINGS: usize = 3;
+const PHONE_SCREEN: (i64, i64) = (390, 844);
+const TABLET_SCREEN: (i64, i64) = (1280, 800);
+
+impl Ui {
+    async fn has_no_touch_screen(&self) {
+        self.page
+            .execute(SetTouchEmulationEnabledParams::new(false))
+            .await
+            .unwrap();
+        self.wait_until("no touch screen", "navigator.maxTouchPoints === 0")
+            .await;
+    }
+
+    async fn show_a_window_of(&self, window: (i64, i64), screen: (i64, i64)) {
+        let mut metrics = SetDeviceMetricsOverrideParams::new(window.0, window.1, 2.0, true);
+        metrics.screen_width = Some(screen.0);
+        metrics.screen_height = Some(screen.1);
+        self.page.execute(metrics).await.unwrap();
+        self.wait_until(
+            &format!("a window of {window:?}"),
+            &format!(
+                "visualViewport.width === {} && visualViewport.height === {}",
+                window.0, window.1
+            ),
+        )
+        .await;
+        tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    }
+
+    async fn set_the_key_row_to(&self, setting: &str) {
+        self.click("#view").await;
+        for _ in 0..KEY_ROW_SETTINGS {
+            if self.text("#keys-setting").await != format!("Keys {setting}") {
+                self.click("#keys-setting").await;
+            }
+        }
+        assert_eq!(self.text("#keys-setting").await, format!("Keys {setting}"));
+        self.click("#view").await;
+        self.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+            .await;
+    }
+
+    async fn make_the_text_larger_by(&self, steps: usize) {
+        self.click("#view").await;
+        for _ in 0..steps {
+            self.click("#larger-text").await;
+        }
+        self.click("#view").await;
+        self.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+            .await;
+    }
+
+    async fn go_full_screen(&self) {
+        self.click("#view").await;
+        self.click("#full-screen").await;
+        self.wait_until("the browser is full", THE_BROWSER_IS_FULL)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn the_key_row_comes_and_goes_with_the_keyboard() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    open_the_terminal(&ui, &server, "sh").await;
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+
+    ui.show_a_window_of((390, 544), PHONE_SCREEN).await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
+
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+
+    ui.show_a_window_of((390, 794), PHONE_SCREEN).await;
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn turning_the_phone_with_the_keyboard_open_keeps_the_key_row() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 544), PHONE_SCREEN).await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
+
+    ui.show_a_window_of((844, 190), (844, 390)).await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
+
+    ui.show_a_window_of((844, 390), (844, 390)).await;
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn leaving_full_screen_on_a_tablet_shows_no_key_row() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((1280, 800), TABLET_SCREEN).await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    ui.show_a_window_of((1280, 624), TABLET_SCREEN).await;
+
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn the_key_row_set_to_on_or_off_stays_so_after_a_reload() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    ui.set_the_key_row_to("on").await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
+    open_the_terminal(&ui, &server, "sh").await;
+    assert!(ui.eval::<bool>(THE_KEY_ROW_SHOWS).await);
+
+    ui.set_the_key_row_to("off").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 544), PHONE_SCREEN).await;
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+}
+
+async fn columns_of_the_window(server: &Server) -> u64 {
+    pane_of(server, "sh", "#{window_width}")
+        .await
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_larger_text_gives_the_session_fewer_columns_and_stays_after_a_reload() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    let at_13 = columns_of_the_window(&server).await;
+
+    ui.make_the_text_larger_by(7).await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    let at_20 = columns_of_the_window(&server).await;
+    assert!(at_20 < at_13, "{at_20} columns at 20, {at_13} at 13");
+
+    open_the_terminal(&ui, &server, "sh").await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    assert_eq!(columns_of_the_window(&server).await, at_20);
+    ui.click("#view").await;
+    assert_eq!(ui.text("#text-size").await, "20");
+}
+
+#[tokio::test]
+async fn a_finger_drag_scrolls_a_line_per_row_at_another_text_size() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.make_the_text_larger_by(7).await;
+    type_into_the_terminal(&ui.page, PRINT_200_LINES).await;
+    ui.wait_until("200 lines printed", &a_row_reads("200"))
+        .await;
+    let row: f64 = ui
+        .eval("document.querySelector('.xterm-rows > div').getBoundingClientRect().height")
+        .await;
+
+    ui.drag_a_finger(row * 5.5).await;
+
+    wait_for_the_pane(&server, "#{scroll_position}", "5").await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    assert_eq!(pane_of(&server, "sh", "#{scroll_position}").await, "5");
+}
+
+#[tokio::test]
+async fn opening_view_sends_no_size_and_keeps_the_focus() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    let _: bool = ui.eval(RECORD_SIZES_SENT).await;
+    ui.click(".xterm").await;
+
+    ui.click("#view").await;
+    ui.wait_until(
+        "the bar shows",
+        "!document.getElementById('view-bar').hidden",
+    )
+    .await;
+    assert!(ui.eval::<bool>(THE_TERMINAL_HAS_THE_KEYBOARD).await);
+    ui.click("#view").await;
+    ui.wait_until(
+        "the bar went away",
+        "document.getElementById('view-bar').hidden",
+    )
+    .await;
+    assert!(ui.eval::<bool>(THE_TERMINAL_HAS_THE_KEYBOARD).await);
+
+    let _: bool = ui
+        .eval("(() => { document.activeElement.blur(); return true; })()")
+        .await;
+    ui.click("#view").await;
+    assert!(ui.eval::<bool>(NOTHING_HAS_THE_KEYBOARD).await);
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    assert_eq!(ui.eval::<Vec<String>>("window.sizes").await, [""; 0]);
+
+    ui.click(".xterm").await;
+    ui.wait_until(
+        "a tap on the terminal closed the bar",
+        "document.getElementById('view-bar').hidden",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn on_a_computer_a_shorter_window_shows_no_key_row() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.has_no_touch_screen().await;
+    on_a_desktop(&ui).await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(1280, 500, 1.0, false))
+        .await
+        .unwrap();
+    ui.wait_until("the shorter window", "visualViewport.height === 500")
+        .await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+
+    assert!(ui.eval::<bool>(NO_KEY_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn ctrl_is_released_when_the_key_row_goes_away() {
+    const CTRL_IS_ON: &str = "document.querySelector('[data-key=ctrl]').classList.contains('on')";
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    ui.show_a_window_of((390, 544), PHONE_SCREEN).await;
+    ui.click("[data-key=ctrl]").await;
+    assert!(ui.eval::<bool>(CTRL_IS_ON).await);
+    ui.show_a_window_of((390, 844), PHONE_SCREEN).await;
+    assert!(!ui.eval::<bool>(CTRL_IS_ON).await);
+
+    ui.set_the_key_row_to("on").await;
+    ui.click("[data-key=ctrl]").await;
+    assert!(ui.eval::<bool>(CTRL_IS_ON).await);
+    ui.set_the_key_row_to("off").await;
+    assert!(!ui.eval::<bool>(CTRL_IS_ON).await);
+}
+
+#[tokio::test]
+async fn in_full_screen_the_dots_close_the_bar_and_leave_the_keyboard_closed() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.go_full_screen().await;
+    let _: bool = ui
+        .eval("(() => { document.activeElement.blur(); return true; })()")
+        .await;
+
+    ui.click("#dots").await;
+    assert!(!ui.eval::<bool>(NO_VIEW_BAR_SHOWS).await);
+    ui.click("#dots").await;
+
+    assert!(ui.eval::<bool>(NO_VIEW_BAR_SHOWS).await);
+    assert!(ui.eval::<bool>(NOTHING_HAS_THE_KEYBOARD).await);
+}
+
+#[tokio::test]
+async fn on_a_narrow_phone_every_button_of_the_view_bar_is_in_the_window() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    ui.show_a_window_of((320, 640), (320, 640)).await;
+    open_the_terminal(&ui, &server, "sh").await;
+
+    ui.click("#view").await;
+
+    assert!(
+        ui.eval::<bool>(
+            "[...document.querySelectorAll('#view-bar button')]\
+             .every(button => button.getBoundingClientRect().right <= innerWidth \
+               && button.scrollWidth <= button.clientWidth)"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn a_tap_below_the_last_row_closes_the_view_bar() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.click("#view").await;
+    assert!(!ui.eval::<bool>(NO_VIEW_BAR_SHOWS).await);
+
+    let _: bool = ui
+        .eval("(() => { document.getElementById('screen').click(); return true; })()")
+        .await;
+
+    assert!(ui.eval::<bool>(NO_VIEW_BAR_SHOWS).await);
+}
+
+#[tokio::test]
+async fn full_screen_hides_the_name_row_and_the_dots_lead_back() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    assert!(ui.eval::<bool>(THE_NAME_ROW_SHOWS).await);
+
+    ui.go_full_screen().await;
+    assert!(ui.eval::<bool>(NO_NAME_ROW_SHOWS).await);
+
+    ui.click("#dots").await;
+    assert!(ui.eval::<bool>(FULL_SCREEN_IS_BLUE).await);
+    ui.click("#full-screen").await;
+    ui.wait_until("the browser left full screen", THE_BROWSER_IS_NOT_FULL)
+        .await;
+    assert!(ui.eval::<bool>(THE_NAME_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn when_the_browser_leaves_full_screen_the_name_row_stays_hidden_and_a_tap_fills_it_again() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.go_full_screen().await;
+
+    let _: bool = ui.eval("document.exitFullscreen().then(() => true)").await;
+    ui.wait_until(
+        "the button is no longer blue",
+        &format!("!{FULL_SCREEN_IS_BLUE}"),
+    )
+    .await;
+    assert!(ui.eval::<bool>(NO_NAME_ROW_SHOWS).await);
+
+    ui.click("#dots").await;
+    ui.click("#full-screen").await;
+    ui.wait_until("the browser is full again", THE_BROWSER_IS_FULL)
+        .await;
+    ui.wait_until("the button is blue again", FULL_SCREEN_IS_BLUE)
+        .await;
+    assert!(ui.eval::<bool>(NO_NAME_ROW_SHOWS).await);
+}
+
+#[tokio::test]
+async fn where_the_browser_refuses_full_screen_the_dots_still_lead_back() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    let _: bool = ui
+        .eval(
+            "(() => { document.documentElement.requestFullscreen = \
+             () => Promise.reject(new TypeError('refused')); return true; })()",
+        )
+        .await;
+
+    ui.click("#view").await;
+    ui.click("#full-screen").await;
+    ui.wait_until("the button is blue", FULL_SCREEN_IS_BLUE)
+        .await;
+    assert!(ui.eval::<bool>(NO_NAME_ROW_SHOWS).await);
+
+    ui.click("#dots").await;
+    ui.click("#full-screen").await;
+    ui.wait_until("the name row is back", THE_NAME_ROW_SHOWS)
+        .await;
+}
+
+#[tokio::test]
+async fn a_block_that_ends_in_full_screen_shows_its_popup() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    let id = Agent::of(&server)
+        .propose("ask", "read -r answer; echo \"got $answer\"", "Asks once.")
+        .await;
+    open_detail(&ui, &server, &id).await;
+    ui.click(&format!("#b-{id} button.primary")).await;
+    ui.wait_for_the_terminal_page().await;
+    ui.wait_until(
+        "the running line",
+        "!document.getElementById('banner').hidden",
+    )
+    .await;
+    ui.go_full_screen().await;
+
+    type_into_the_terminal(&ui.page, "yes").await;
+
+    assert!(ui.wait_for_the_popup().await.contains("got yes"));
+    assert!(ui.eval::<bool>(THE_BROWSER_IS_FULL).await);
+    assert!(
+        ui.eval::<bool>(
+            "(() => { const popup = document.querySelector('#ended button'); \
+             const box = popup.getBoundingClientRect(); \
+             return popup.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })()"
+        )
+        .await,
+        "something covers the popup"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_connection_leaves_full_screen() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (mut server, ui) = signed_in().await;
+    create_bash_session(&ui, &server, "sh").await;
+    open_the_terminal(&ui, &server, "sh").await;
+    ui.go_full_screen().await;
+
+    server.restart();
+
+    ui.wait_until(
+        "the page says the connection dropped",
+        "!document.getElementById('disconnected').hidden",
+    )
+    .await;
+    ui.wait_until("the browser left full screen", THE_BROWSER_IS_NOT_FULL)
+        .await;
+    assert!(ui.eval::<bool>(THE_NAME_ROW_SHOWS).await);
+}
+
+async fn open_the_terminal_over_a_test_run_on_a_phone(ui: &Ui, server: &Server) {
+    create_bash_session(ui, server, "sh").await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0, PHONE.1, 1.0, false,
+        ))
+        .await
+        .unwrap();
+    open_the_terminal(ui, server, "sh").await;
+    type_into_the_terminal(
+        &ui.page,
+        "tmux set status off; PS1='$ '; clear; seq -f 'test block_%g_ends ... ok' 1 60",
+    )
+    .await;
+    ui.wait_until(
+        "the lines printed",
+        &a_row_reads("test block_60_ends ... ok"),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_keyboard() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_a_test_run_on_a_phone(&ui, &server).await;
+    ui.page
+        .execute(SetDeviceMetricsOverrideParams::new(
+            PHONE.0,
+            PHONE_HEIGHT_ABOVE_ITS_KEYBOARD,
+            1.0,
+            false,
+        ))
+        .await
+        .unwrap();
+    ui.wait_until("the key row shows", THE_KEY_ROW_SHOWS).await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+
+    ui.screenshot_at(
+        &server,
+        "terminal-keyboard",
+        PHONE.0,
+        PHONE_HEIGHT_ABOVE_ITS_KEYBOARD,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_view() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_a_test_run_on_a_phone(&ui, &server).await;
+    ui.click("#view").await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+
+    ui.screenshot_at(&server, "terminal-view", PHONE.0, PHONE.1)
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "rewrites screenshots/; run with --ignored after a screen changes"]
+async fn screenshots_of_terminal_full_screen() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    open_the_terminal_over_a_test_run_on_a_phone(&ui, &server).await;
+    ui.go_full_screen().await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+
+    ui.screenshot_at(&server, "terminal-full-screen", PHONE.0, PHONE.1)
         .await;
 }
