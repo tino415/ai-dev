@@ -1261,6 +1261,7 @@ const SCREEN_READ: usize = 16 * 1024;
 const PING_EVERY: Duration = Duration::from_secs(20);
 const PAGE_SILENCE_LIMIT: Duration = Duration::from_secs(60);
 const LARGEST_SIDE: u16 = 1000;
+const MOST_LINES_PER_SCROLL: i64 = 200;
 
 #[derive(Deserialize)]
 struct OpenedFor {
@@ -1343,10 +1344,19 @@ impl From<SizeFrame> for TerminalSize {
 #[derive(Deserialize)]
 struct PageFrame {
     resize: Option<SizeFrame>,
+    scroll: Option<i64>,
     #[serde(default)]
     typed: bool,
     clipboard: Option<ClipboardFrame>,
     question: Option<AnswerFrame>,
+}
+
+impl PageFrame {
+    fn lines_to_scroll(&self) -> Option<i64> {
+        self.scroll
+            .map(|lines| lines.clamp(-MOST_LINES_PER_SCROLL, MOST_LINES_PER_SCROLL))
+            .filter(|lines| *lines != 0)
+    }
 }
 
 #[derive(Deserialize)]
@@ -1528,15 +1538,26 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
                 last_heard = tokio::time::Instant::now();
                 match frame {
                     Message::Binary(typed) => {
-                        if keyboard.write_all(&typed).await.is_err() {
+                        let written = if core.page_typed_just_now(page.id) {
+                            core.on_the_newest_line_of(&session, keyboard.write_all(&typed)).await
+                        } else {
+                            keyboard.write_all(&typed).await
+                        };
+                        if written.is_err() {
                             break;
                         }
                         core.terminal_page_sent_keys(page.id, &typed);
                     }
                     Message::Text(text) => {
                         let Ok(frame) = serde_json::from_str::<PageFrame>(&text) else { continue };
+                        if let Some(lines) = frame.lines_to_scroll() {
+                            core.scroll_terminal(&session, lines).await;
+                        }
                         if let Some(size) = frame.resize {
-                            if keyboard.resize(pty_size(size.into())).is_ok() {
+                            let resized = core
+                                .on_the_newest_line_of(&session, async { keyboard.resize(pty_size(size.into())) })
+                                .await;
+                            if resized.is_ok() {
                                 core.terminal_page_sized_its_session(page.id);
                             }
                         }
@@ -1586,8 +1607,8 @@ async fn pump_terminal(core: Arc<Core>, session: String, size: TerminalSize, soc
         }
     }
     core.close_terminal_page(page.id);
-    drop((screen, keyboard));
-    core.detach_terminal(&session, client).await;
+    core.detach_terminal(&session, client, (screen, keyboard))
+        .await;
 }
 
 fn running_frame(block: Option<&Block>) -> Message {

@@ -28,6 +28,9 @@ pub const DETACHED_SIZE: TerminalSize = TerminalSize {
 
 pub struct AttachedClient(tokio::process::Child);
 
+#[derive(PartialEq, Eq, Hash)]
+pub struct PaneOffItsNewestLine(String);
+
 #[derive(Clone)]
 pub struct Tmux {
     socket: String,
@@ -73,6 +76,11 @@ impl Tmux {
             "-wg",
             "remain-on-exit",
             "on",
+            ";",
+            "set-option",
+            "-g",
+            "mouse",
+            "off",
             ";",
             "new-session",
             "-d",
@@ -134,6 +142,18 @@ impl Tmux {
         .ok()
     }
 
+    pub async fn size(&self, session: &str) -> Option<String> {
+        self.run(&[
+            "display-message",
+            "-p",
+            "-t",
+            &exact_pane(session),
+            "#{window_width}x#{window_height}",
+        ])
+        .await
+        .ok()
+    }
+
     pub async fn session_names(&self) -> Vec<String> {
         self.run(&["list-sessions", "-F", "#{session_name}"])
             .await
@@ -165,9 +185,99 @@ impl Tmux {
     }
 
     pub async fn interrupt(&self, session: &str) -> Result<(), String> {
-        self.run(&["send-keys", "-t", &exact_pane(session), "C-c"])
+        let pane = exact_pane(session);
+        self.run(&[
+            "copy-mode",
+            "-q",
+            "-t",
+            &pane,
+            ";",
+            "send-keys",
+            "-t",
+            &pane,
+            "C-c",
+        ])
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn scroll(
+        &self,
+        session: &str,
+        lines: i64,
+    ) -> Result<Option<PaneOffItsNewestLine>, String> {
+        let pane = exact_pane(session);
+        let count = lines.unsigned_abs();
+        let pane_id = if lines < 0 {
+            self.scroll_to_older_lines(&pane, count).await?
+        } else {
+            self.scroll_to_newer_lines(&pane, count).await?
+        };
+        Ok(pane_ids(&pane_id).next())
+    }
+
+    async fn scroll_to_older_lines(&self, pane: &str, count: u64) -> Result<String, String> {
+        let scroll_up = format!("send-keys -t {pane} -X -N {count} scroll-up");
+        let press_up = format!("send-keys -t {pane} -N {count} Up");
+        let open_the_scrolled_view = format!(
+            "copy-mode -e -t {pane} ; {scroll_up} ; display-message -p -t {pane} \"#{{pane_id}}\""
+        );
+        let press_up_or_open_the_scrolled_view = format!(
+            "if-shell -F -t {pane} \"#{{alternate_on}}\" {{ {press_up} }} \
+             {{ if-shell -F -t {pane} \"#{{history_size}}\" {{ {open_the_scrolled_view} }} }}"
+        );
+        self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            pane,
+            "#{pane_in_mode}",
+            &scroll_up,
+            &press_up_or_open_the_scrolled_view,
+        ])
+        .await
+    }
+
+    async fn scroll_to_newer_lines(&self, pane: &str, count: u64) -> Result<String, String> {
+        let scroll_down = format!("send-keys -t {pane} -X -N {count} scroll-down");
+        let press_down = format!("send-keys -t {pane} -N {count} Down");
+        let press_down_in_a_full_screen_program =
+            format!("if-shell -F -t {pane} \"#{{alternate_on}}\" {{ {press_down} }}");
+        self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            pane,
+            "#{pane_in_mode}",
+            &scroll_down,
+            &press_down_in_a_full_screen_program,
+        ])
+        .await
+    }
+
+    pub async fn return_to_the_newest_line(
+        &self,
+        PaneOffItsNewestLine(pane): &PaneOffItsNewestLine,
+    ) -> Result<(), String> {
+        let is_still_there = format!("#{{==:#{{pane_id}},{pane}}}");
+        let leave_the_scrolled_view = format!("copy-mode -q -t {pane}");
+        self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            pane,
+            &is_still_there,
+            &leave_the_scrolled_view,
+        ])
+        .await
+        .map(|_| ())
+    }
+
+    pub async fn panes_off_their_newest_line(&self) -> Vec<PaneOffItsNewestLine> {
+        self.run(&["list-panes", "-a", "-F", "#{?pane_in_mode,#{pane_id},}"])
             .await
-            .map(|_| ())
+            .map(|out| pane_ids(&out).collect())
+            .unwrap_or_default()
     }
 
     pub async fn send_sigurg_to_the_terminal(&self, session: &str) -> Result<(), String> {
@@ -450,6 +560,12 @@ fn proc_tty_nr(device: u64) -> u64 {
 
 fn exact_session(session: &str) -> String {
     format!("={session}")
+}
+
+fn pane_ids(printed: &str) -> impl Iterator<Item = PaneOffItsNewestLine> + '_ {
+    printed
+        .split_whitespace()
+        .map(|id| PaneOffItsNewestLine(id.to_string()))
 }
 
 fn exact_pane(session: &str) -> String {

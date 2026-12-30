@@ -15,7 +15,7 @@ const STYLE: &str = r#"
 .banner{display:flex;align-items:center;gap:var(--s2);background:var(--warn-bg);color:var(--warn);font:12px var(--mono);padding:var(--s1) var(--s3);min-height:var(--row);border-bottom:1px solid var(--warn)}
 .banner span{flex:1;padding:var(--s1) 0}
 .screen{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--screen);color:#d8d8d2;font:13px/1.35 var(--mono)}
-.screen .xterm{padding:var(--s1)}
+.screen .xterm{padding:var(--s1);touch-action:none}
 .screen.ended{opacity:.35}
 .conn-center{position:absolute;inset:0;z-index:5;display:grid;place-content:center;background:var(--screen);font:13px var(--mono);color:#d8d8d2;gap:var(--s2);text-align:left}
 .terminal-page:not([data-state="connecting"]) .conn-center{display:none}

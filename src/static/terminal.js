@@ -5,6 +5,8 @@
   const keys = byId('keys');
   const encoder = new TextEncoder();
   const RESIZE_SETTLE_MS = 150;
+  const SCROLL_EVERY_MS = 50;
+  const WHEEL_AT_REST_MS = 150;
   let android = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
   const DEL = '\x7f';
   const ANDROID_KEYDOWN = 229;
@@ -16,6 +18,7 @@
   let socket = null;
   let ctrl = false;
   let endTheKeyboardsWord = () => {};
+  let dropTheLinesNotSentYet = () => {};
   let askingToRead = null;
   let waitingCopy = null;
   let question = null;
@@ -50,10 +53,12 @@
   }
 
   function noteTyping() {
+    dropTheLinesNotSentYet();
     if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ typed: true }));
   }
 
   function sendSize() {
+    dropTheLinesNotSentYet();
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ resize: { cols: term.cols, rows: term.rows } }));
     }
@@ -119,11 +124,86 @@
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
     endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
+    dropTheLinesNotSentYet = scrollWithTheWheel();
+    turnTheWheelWithAFinger();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
       settling = setTimeout(() => fit.fit(), RESIZE_SETTLE_MS);
     }).observe(screen);
+  }
+
+  function rowHeight() {
+    return term.element.querySelector('.xterm-screen').clientHeight / term.rows;
+  }
+
+  function scrollWithTheWheel() {
+    let lines = 0;
+    let waiting = null;
+    let turnedAt = -Infinity;
+    let glidingOn = false;
+
+    term.attachCustomWheelEventHandler(event => {
+      if (term.modes.mouseTrackingMode !== 'none') return true;
+      if (event.ctrlKey) return false;
+      event.preventDefault();
+      if (event.timeStamp - turnedAt > WHEEL_AT_REST_MS) glidingOn = false;
+      turnedAt = event.timeStamp;
+      if (glidingOn) return false;
+      lines += linesTurnedBy(event);
+      if (!waiting) sendWholeLines();
+      return false;
+    });
+
+    function linesTurnedBy({ deltaMode, deltaY }) {
+      if (deltaMode === WheelEvent.DOM_DELTA_LINE) return deltaY;
+      if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return deltaY * term.rows;
+      return deltaY / rowHeight();
+    }
+
+    function sendWholeLines() {
+      waiting = null;
+      const whole = Math.trunc(lines);
+      if (!whole) return;
+      lines -= whole;
+      if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ scroll: whole }));
+      waiting = setTimeout(sendWholeLines, SCROLL_EVERY_MS);
+    }
+
+    return function dropThem() {
+      lines = 0;
+      glidingOn = true;
+    };
+  }
+
+  function turnTheWheelWithAFinger() {
+    let finger = null;
+
+    const follow = ({ identifier, clientY }) => { finger = { identifier, clientY }; };
+    const sameFinger = touches => [...touches].find(({ identifier }) => identifier === finger?.identifier);
+
+    const forgetALiftedFinger = ({ touches }) => { if (!sameFinger(touches)) finger = null; };
+
+    term.element.addEventListener('touchstart', ({ changedTouches }) => {
+      if (!finger) follow(changedTouches[0]);
+    }, { passive: true });
+    term.element.addEventListener('touchend', forgetALiftedFinger);
+    term.element.addEventListener('touchcancel', forgetALiftedFinger);
+
+    term.element.addEventListener('touchmove', event => {
+      event.preventDefault();
+      const touch = sameFinger(event.touches);
+      if (!touch) return follow(event.changedTouches[0]);
+      const rows = Math.trunc((finger.clientY - touch.clientY) / rowHeight());
+      finger.clientY -= rows * rowHeight();
+      for (let row = 0; row < Math.abs(rows); row++) turnTheWheelOneLine(Math.sign(rows), touch);
+    }, { passive: false });
+  }
+
+  function turnTheWheelOneLine(deltaY, { clientX, clientY }) {
+    term.element.dispatchEvent(new WheelEvent('wheel', {
+      deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY, clientX, clientY, bubbles: true, cancelable: true,
+    }));
   }
 
   function typeEachLetterWhileTheKeyboardComposes() {
@@ -406,6 +486,7 @@
   root.addEventListener('compositionend', noteTyping, true);
 
   byId('interrupt').addEventListener('click', event => {
+    dropTheLinesNotSentYet();
     event.target.disabled = true;
     fetch(`${sessionPath()}/terminal/interrupt`, { method: 'POST' })
       .then(async response => { if (!response.ok) throw new Error(await response.text()); })

@@ -11,7 +11,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::model::*;
 use crate::question::{ANOTHER_QUESTION_WAITS, Asks, PageReply, Question, Reply};
 use crate::sessions::{self, Folder};
-use crate::tmux::{AttachedClient, TerminalSize, Tmux, strip_terminal_escapes};
+use crate::tmux::{
+    AttachedClient, PaneOffItsNewestLine, TerminalSize, Tmux, strip_terminal_escapes,
+};
 use crate::vars;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -204,12 +206,18 @@ enum Typing {
     LineByLine,
 }
 
+#[derive(Default)]
+struct ScrolledView {
+    panes: HashSet<PaneOffItsNewestLine>,
+}
+
 pub struct Core {
     dir: PathBuf,
     origin: String,
     tmux: Tmux,
     state: Mutex<State>,
     session_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    scrolled_views: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ScrolledView>>>>,
     one_off_file_lock: Mutex<()>,
     changes: broadcast::Sender<Change>,
     changes_sent: AtomicU64,
@@ -306,6 +314,7 @@ impl Core {
                 started_by_a_terminal_page: HashMap::new(),
             }),
             session_locks: Mutex::new(HashMap::new()),
+            scrolled_views: Mutex::new(HashMap::new()),
             one_off_file_lock: Mutex::new(()),
             changes: broadcast::channel(CHANGES_BUFFERED).0,
             changes_sent: AtomicU64::new(0),
@@ -553,9 +562,56 @@ impl Core {
         self.tmux.attach_client(name, size)
     }
 
-    pub async fn detach_terminal(&self, name: &str, client: AttachedClient) {
+    pub async fn detach_terminal(
+        &self,
+        name: &str,
+        client: AttachedClient,
+        pty: (pty_process::OwnedReadPty, pty_process::OwnedWritePty),
+    ) {
+        let size_with_the_page = self.tmux.size(name).await;
+        drop(pty);
         self.tmux.detach_client(name, client).await;
+        if !self.a_page_shows(name) || self.tmux.size(name).await != size_with_the_page {
+            self.on_the_newest_line_of(name, async {}).await;
+        }
         self.touch(name);
+    }
+
+    pub async fn scroll_terminal(&self, name: &str, lines: i64) {
+        if !valid_name(name) {
+            return;
+        }
+        let view = self.scrolled_view(name);
+        let mut view = view.lock().await;
+        if let Ok(Some(pane)) = self.tmux.scroll(name, lines).await {
+            view.panes.insert(pane);
+        }
+    }
+
+    pub async fn on_the_newest_line_of<T>(&self, name: &str, act: impl Future<Output = T>) -> T {
+        let view = self.scrolled_view(name);
+        let mut view = view.lock().await;
+        for pane in std::mem::take(&mut view.panes) {
+            if self.tmux.return_to_the_newest_line(&pane).await.is_err() {
+                view.panes.insert(pane);
+            }
+        }
+        act.await
+    }
+
+    fn scrolled_view(&self, name: &str) -> Arc<tokio::sync::Mutex<ScrolledView>> {
+        self.scrolled_views
+            .lock()
+            .expect("scrolled views")
+            .entry(name.to_string())
+            .or_default()
+            .clone()
+    }
+
+    pub async fn return_every_session_to_its_newest_line(&self) {
+        for pane in self.tmux.panes_off_their_newest_line().await {
+            let _ = self.tmux.return_to_the_newest_line(&pane).await;
+        }
     }
 
     pub async fn restore_detached_sizes(&self) {
@@ -1184,6 +1240,10 @@ impl Core {
         }
     }
 
+    pub fn page_typed_just_now(&self, page: u64) -> bool {
+        self.session_of_a_page_typed_in_just_now(page).is_some()
+    }
+
     fn session_of_a_page_typed_in_just_now(&self, page: u64) -> Option<String> {
         self.pages()
             .open
@@ -1222,7 +1282,8 @@ impl Core {
         if self.running_typing(id) == Some(Typing::AsOneCommand) {
             let _ = self.tmux.send_sigurg_to_the_terminal(&session).await;
         }
-        self.tmux.interrupt(&session).await?;
+        self.on_the_newest_line_of(&session, self.tmux.interrupt(&session))
+            .await?;
         self.retype_end_marker(id, &session).await;
         Ok(())
     }
@@ -2159,11 +2220,14 @@ impl Core {
         if self.session(session).is_none() {
             return Err(UNKNOWN_SESSION.into());
         }
-        Ok(self
-            .pages()
+        Ok(self.a_page_shows(session))
+    }
+
+    fn a_page_shows(&self, session: &str) -> bool {
+        self.pages()
             .open
             .values()
-            .any(|page| page.session == session))
+            .any(|page| page.session == session)
     }
 
     fn page_typed_in_last(&self, session: &str) -> Option<mpsc::UnboundedSender<PageRequest>> {

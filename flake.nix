@@ -29,6 +29,7 @@
             pkg-config
             openssl
             tmux
+            less
             chromium
           ];
           FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
