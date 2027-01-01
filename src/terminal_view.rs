@@ -10,7 +10,8 @@ pub const TERMINAL_SCRIPT: &str = include_str!("static/terminal.js");
 const STYLE: &str = r#"
 .terminal-page{display:flex;flex-direction:column;height:100vh;height:100dvh;height:var(--visible-height,100dvh);background:var(--bg)}
 .thead{display:flex;align-items:center;gap:var(--s2);padding:0 var(--s3);min-height:44px;border-bottom:1px solid var(--line2);background:var(--panel)}
-.thead b{flex:1;font:600 14px var(--mono)}
+.thead b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:600 14px var(--mono)}
+.terminal-page.full .thead{display:none}
 .dot.conn{background:var(--warn);animation:blink 1s steps(1) infinite}
 .banner{display:flex;align-items:center;gap:var(--s2);background:var(--warn-bg);color:var(--warn);font:12px var(--mono);padding:var(--s1) var(--s3);min-height:var(--row);border-bottom:1px solid var(--warn)}
 .banner span{flex:1;padding:var(--s1) 0}
@@ -19,7 +20,18 @@ const STYLE: &str = r#"
 .screen.ended{opacity:.35}
 .conn-center{position:absolute;inset:0;z-index:5;display:grid;place-content:center;background:var(--screen);font:13px var(--mono);color:#d8d8d2;gap:var(--s2);text-align:left}
 .terminal-page:not([data-state="connecting"]) .conn-center{display:none}
+.view-layer{position:absolute;top:0;left:0;right:0;z-index:7;display:flex;flex-direction:column;align-items:flex-end;pointer-events:none}
+.view-layer>*{pointer-events:auto;touch-action:none}
+.view-layer button{height:44px;min-width:44px}
+.view-bar{align-self:stretch;display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);padding:var(--s1) var(--s3);background:var(--panel);color:var(--ink);border-bottom:1px solid var(--line2)}
+.view-bar span{min-width:2ch;text-align:center}
+.view-bar #keys-setting{margin-left:auto}
+.view-layer .dots{display:none;margin:var(--s1);padding:0;background:var(--screen);border-color:currentColor;color:#d8d8d2;opacity:.5}
+.terminal-page.full .dots{display:inline-flex}
+.view-bar[hidden]~.dots{margin-top:calc(var(--s1) + var(--row-height,18px))}
 .keys{display:flex;flex-wrap:wrap;gap:var(--s1);padding:var(--s1);border-top:1px solid var(--line2);background:var(--panel)}
+.terminal-page[data-keys="off"] .keys,
+.terminal-page[data-keys="auto"]:not([data-keyboard]) .keys{display:none}
 .keys button{flex:1 0 12%;padding:0}
 .keys button.on{background:var(--agent);border-color:var(--agent);color:var(--onfill)}
 .terminal-page[data-state="connecting"] .keys button{opacity:.45;pointer-events:none}
@@ -37,6 +49,14 @@ const STYLE: &str = r#"
 .clipboard-ask.gpg span em{display:block;font-style:normal;color:var(--bad);margin-top:var(--s1);max-height:calc(var(--visible-height,100dvh)*.1);overflow-y:auto}
 .clipboard-ask.gpg input{flex:1 1 140px}
 "#;
+
+const VIEW_BAR: &str = "<div class=\"view-layer\" id=\"view-layer\"><div class=\"view-bar\" id=\"view-bar\" hidden>\
+<button type=\"button\" id=\"smaller-text\" aria-label=\"Smaller text\">A−</button>\
+<span id=\"text-size\"></span>\
+<button type=\"button\" id=\"larger-text\" aria-label=\"Larger text\">A+</button>\
+<button type=\"button\" id=\"keys-setting\">Keys auto</button>\
+<button type=\"button\" id=\"full-screen\">Full screen</button></div>\
+<button type=\"button\" class=\"dots\" id=\"dots\" aria-label=\"View\" aria-expanded=\"false\">⋯</button></div>";
 
 const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
 <div class=\"clipboard-ask\" id=\"clipboard-copy\" hidden>\
@@ -111,13 +131,15 @@ pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) 
         Keyboard::ShrinksThePage,
         &format!(
             "<link rel=\"stylesheet\" href=\"/static/xterm-6.0.0.css\"><style>{STYLE}</style>\
-<div class=\"terminal-page\" id=\"terminal\" data-session=\"{name}\" data-state=\"{state}\"{opened_for}>\
+<div class=\"terminal-page\" id=\"terminal\" data-session=\"{name}\" data-state=\"{state}\" data-keys=\"auto\"{opened_for}>\
 <div class=\"thead\"><span class=\"{dot}\" id=\"dot\"></span><b>{name}</b>\
-<span class=\"policy\" id=\"connection\">{connection}</span><button type=\"button\" id=\"close\">Close</button></div>\
+<span class=\"policy\" id=\"connection\">{connection}</span>\
+<button type=\"button\" id=\"view\" aria-expanded=\"false\"{hidden_while_stopped}>View</button>\
+<button type=\"button\" id=\"close\">Close</button></div>\
 <div class=\"banner\" id=\"banner\" hidden><span id=\"running-line\"></span>\
 <button type=\"button\" class=\"no\" id=\"interrupt\">Interrupt</button></div>\
 <div class=\"screen\" id=\"screen\"{hidden_while_stopped}>\
-<div class=\"conn-center\"><span>{CONNECTING} <span class=\"cursor\"></span></span></div>{CLIPBOARD_ASKS}</div>\
+<div class=\"conn-center\"><span>{CONNECTING} <span class=\"cursor\"></span></span></div>{VIEW_BAR}{CLIPBOARD_ASKS}</div>\
 <div class=\"keys\" id=\"keys\"{hidden_while_stopped}>{keys}</div>\
 <div class=\"ended-note\" id=\"stopped\"{hidden_while_running}>The session is not running.\
 <form method=\"post\" action=\"/sessions/{name}/start\" id=\"start\"><button class=\"primary\">Start session</button></form>\

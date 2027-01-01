@@ -14,7 +14,10 @@
     esc: '\x1b', tab: '\t', up: '\x1b[A', down: '\x1b[B', left: '\x1b[D', right: '\x1b[C',
     'ctrl-c': '\x03', 'ctrl-d': '\x04', pgup: '\x1b[5~',
   };
+  const TEXT_SIZE = { smallest: 8, usual: 13, largest: 24 };
+  const KEY_ROW_SETTINGS = ['auto', 'on', 'off'];
   let term = null;
+  let fitTheTerminal = () => {};
   let socket = null;
   let ctrl = false;
   let endTheKeyboardsWord = () => {};
@@ -22,6 +25,7 @@
   let askingToRead = null;
   let waitingCopy = null;
   let question = null;
+  let theBrowserRefusedFullScreen = false;
   const writing = new Set();
 
   function show(state, text) {
@@ -29,6 +33,92 @@
     byId('connection').textContent = text;
     byId('dot').classList.toggle('conn', state === 'connecting');
     byId('dot').classList.toggle('off', state === 'stopped' || state === 'disconnected');
+    if (state === 'stopped' || state === 'disconnected') leaveFullScreen();
+  }
+
+  function keepOnThisDevice(setting, value) {
+    try { localStorage.setItem(`ai-dev.terminal.${setting}`, value); } catch {}
+  }
+
+  function keptOnThisDevice(setting) {
+    try { return localStorage.getItem(`ai-dev.terminal.${setting}`); } catch { return null; }
+  }
+
+  function showTheViewBar(shown) {
+    byId('view-bar').hidden = !shown;
+    for (const button of [byId('view'), byId('dots')]) button.setAttribute('aria-expanded', shown);
+  }
+
+  function keptTextSize() {
+    const kept = Number(keptOnThisDevice('text-size') ?? NaN);
+    return Number.isFinite(kept) ? withinTheTextSizes(kept) : TEXT_SIZE.usual;
+  }
+
+  function withinTheTextSizes(size) {
+    return Math.min(Math.max(size, TEXT_SIZE.smallest), TEXT_SIZE.largest);
+  }
+
+  function changeTheTextSize(by) {
+    const size = withinTheTextSizes(term.options.fontSize + by);
+    term.options.fontSize = size;
+    keepOnThisDevice('text-size', size);
+    showTheTextSize();
+    fitTheTerminal();
+  }
+
+  function showTheTextSize() {
+    const size = term.options.fontSize;
+    byId('text-size').textContent = size;
+    byId('smaller-text').classList.toggle('off', size === TEXT_SIZE.smallest);
+    byId('larger-text').classList.toggle('off', size === TEXT_SIZE.largest);
+  }
+
+  function setTheKeyRow(setting) {
+    root.dataset.keys = setting;
+    byId('keys-setting').textContent = `Keys ${setting}`;
+    releaseCtrlOnceTheKeyRowIsGone();
+  }
+
+  function releaseCtrlOnceTheKeyRowIsGone() {
+    if (keys.offsetHeight === 0) setCtrl(false);
+  }
+
+  function takeTheNextKeyRowSetting() {
+    const next = (KEY_ROW_SETTINGS.indexOf(root.dataset.keys) + 1) % KEY_ROW_SETTINGS.length;
+    setTheKeyRow(KEY_ROW_SETTINGS[next]);
+    keepOnThisDevice('keys', KEY_ROW_SETTINGS[next]);
+  }
+
+  function pageIsFull() {
+    return root.classList.contains('full');
+  }
+
+  function fullScreenIsWhole() {
+    const theBrowserCannot = !document.fullscreenEnabled || theBrowserRefusedFullScreen;
+    return pageIsFull() && (document.fullscreenElement !== null || theBrowserCannot);
+  }
+
+  function showWhetherFullScreenIsWhole() {
+    byId('full-screen').classList.toggle('primary', fullScreenIsWhole());
+  }
+
+  async function enterFullScreen() {
+    root.classList.add('full');
+    try {
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      theBrowserRefusedFullScreen = false;
+    } catch {
+      theBrowserRefusedFullScreen = true;
+    }
+    showWhetherFullScreenIsWhole();
+    if (!pageIsFull()) return leaveFullScreen();
+    navigator.keyboard?.lock?.(['Escape']).catch(() => {});
+  }
+
+  function leaveFullScreen() {
+    root.classList.remove('full');
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    showWhetherFullScreenIsWhole();
   }
 
   function setCtrl(on) {
@@ -93,6 +183,8 @@
     show('stopped', 'session stopped');
     screen.classList.add('ended');
     keys.hidden = true;
+    byId('view').hidden = true;
+    showTheViewBar(false);
     showRunningBlock(null);
     byId('stopped').hidden = false;
     term.options.disableStdin = true;
@@ -113,13 +205,21 @@
     term = new Terminal({
       cursorBlink: true,
       fontFamily: 'ui-monospace, monospace',
-      fontSize: 13,
+      fontSize: keptTextSize(),
       theme: { background: '#111111', foreground: '#d8d8d8' },
     });
     const fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(screen);
-    fit.fit();
+    fitTheTerminal = () => {
+      fit.fit();
+      root.style.setProperty('--row-height', `${rowHeight()}px`);
+    };
+    showTheTextSize();
+    fitTheTerminal();
+    screen.addEventListener('click', ({ target }) => {
+      if (target === screen || term.element.contains(target)) showTheViewBar(false);
+    });
     term.onData(type);
     term.onBinary(data => sendBytes(Uint8Array.from(data, c => c.charCodeAt(0))));
     term.onResize(sendSize);
@@ -129,7 +229,7 @@
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
-      settling = setTimeout(() => fit.fit(), RESIZE_SETTLE_MS);
+      settling = setTimeout(fitTheTerminal, RESIZE_SETTLE_MS);
     }).observe(screen);
   }
 
@@ -526,6 +626,22 @@
     term.focus();
   });
 
+  for (const part of [byId('view'), byId('view-layer')]) {
+    part.addEventListener('pointerdown', event => event.preventDefault());
+  }
+  for (const button of [byId('view'), byId('dots')]) {
+    button.addEventListener('click', () => showTheViewBar(byId('view-bar').hidden));
+  }
+  byId('smaller-text').addEventListener('click', () => changeTheTextSize(-1));
+  byId('larger-text').addEventListener('click', () => changeTheTextSize(1));
+  byId('keys-setting').addEventListener('click', takeTheNextKeyRowSetting);
+  byId('full-screen').addEventListener('click', () => {
+    showTheViewBar(false);
+    if (fullScreenIsWhole()) leaveFullScreen();
+    else enterFullScreen();
+  });
+  document.addEventListener('fullscreenchange', showWhetherFullScreenIsWhole);
+
   for (const bar of document.querySelectorAll('.clipboard-ask')) {
     bar.addEventListener('pointerdown', event => {
       if (event.target !== byId('passphrase-field')) event.preventDefault();
@@ -606,9 +722,31 @@
   });
 
   const visible = window.visualViewport;
-  visible?.addEventListener('resize', () => {
-    root.style.setProperty('--visible-height', `${visible.height}px`);
-  });
+  const heights = new Map();
+
+  function noteWhetherTheKeyboardIsOpen() {
+    if (navigator.maxTouchPoints === 0) return;
+    const tablet = Math.min(window.screen.width, window.screen.height) >= 600;
+    const least = tablet ? 240 : 180;
+    const width = Math.round(visible.width * visible.scale);
+    const height = visible.height * visible.scale;
+    const { lowest, tallest } = heights.get(width) ?? { lowest: height, tallest: height };
+    heights.set(width, { lowest: Math.min(lowest, height), tallest: Math.max(tallest, height) });
+    if (tallest - height >= least) root.toggleAttribute('data-keyboard', true);
+    else if (height - lowest >= least) root.toggleAttribute('data-keyboard', false);
+    releaseCtrlOnceTheKeyRowIsGone();
+  }
+
+  if (visible) {
+    noteWhetherTheKeyboardIsOpen();
+    visible.addEventListener('resize', () => {
+      root.style.setProperty('--visible-height', `${visible.height}px`);
+      noteWhetherTheKeyboardIsOpen();
+    });
+  }
+
+  const keptKeyRow = keptOnThisDevice('keys');
+  if (KEY_ROW_SETTINGS.includes(keptKeyRow)) setTheKeyRow(keptKeyRow);
 
   if (root.dataset.state !== 'stopped') {
     openTerminal();
