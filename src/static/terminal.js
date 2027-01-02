@@ -7,6 +7,11 @@
   const RESIZE_SETTLE_MS = 150;
   const SCROLL_EVERY_MS = 50;
   const WHEEL_AT_REST_MS = 150;
+  const A_DRAG_STARTS_AFTER_PX = 10;
+  const HOLD_MS = 500;
+  const MOST_HELD_BYTES = 1 << 20;
+  const HANDLE_PX = 44;
+  const GAP_UNDER_COPY_PX = 6;
   let android = /Android/i.test(navigator.userAgent) || navigator.userAgentData?.platform === 'Android';
   const DEL = '\x7f';
   const ANDROID_KEYDOWN = 229;
@@ -27,6 +32,10 @@
   let question = null;
   let theBrowserRefusedFullScreen = false;
   const writing = new Set();
+  let held = [];
+  let heldBytes = 0;
+  let drawing = false;
+  let aNewSizeWaits = false;
 
   function show(state, text) {
     root.dataset.state = state;
@@ -45,6 +54,7 @@
   }
 
   function showTheViewBar(shown) {
+    if (shown) term.clearSelection();
     byId('view-bar').hidden = !shown;
     for (const button of [byId('view'), byId('dots')]) button.setAttribute('aria-expanded', shown);
   }
@@ -225,16 +235,24 @@
     term.onResize(sendSize);
     endTheKeyboardsWord = typeEachLetterWhileTheKeyboardComposes();
     dropTheLinesNotSentYet = scrollWithTheWheel();
-    turnTheWheelWithAFinger();
+    letTheUserSelect();
     let settling = null;
     new ResizeObserver(() => {
       clearTimeout(settling);
-      settling = setTimeout(fitTheTerminal, RESIZE_SETTLE_MS);
+      settling = setTimeout(fitOnceNothingIsSelected, RESIZE_SETTLE_MS);
     }).observe(screen);
   }
 
+  function rowsOnScreen() {
+    return term.element.querySelector('.xterm-screen');
+  }
+
   function rowHeight() {
-    return term.element.querySelector('.xterm-screen').clientHeight / term.rows;
+    return rowsOnScreen().clientHeight / term.rows;
+  }
+
+  function columnWidth() {
+    return rowsOnScreen().clientWidth / term.cols;
   }
 
   function scrollWithTheWheel() {
@@ -244,7 +262,10 @@
     let glidingOn = false;
 
     term.attachCustomWheelEventHandler(event => {
-      if (term.modes.mouseTrackingMode !== 'none') return true;
+      if (term.modes.mouseTrackingMode !== 'none') {
+        if (event.deltaY && !event.ctrlKey) term.clearSelection();
+        return true;
+      }
       if (event.ctrlKey) return false;
       event.preventDefault();
       if (event.timeStamp - turnedAt > WHEEL_AT_REST_MS) glidingOn = false;
@@ -265,6 +286,7 @@
       waiting = null;
       const whole = Math.trunc(lines);
       if (!whole) return;
+      term.clearSelection();
       lines -= whole;
       if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ scroll: whole }));
       waiting = setTimeout(sendWholeLines, SCROLL_EVERY_MS);
@@ -276,34 +298,314 @@
     };
   }
 
-  function turnTheWheelWithAFinger() {
+  function letTheUserSelect() {
+    term.onSelectionChange(followTheSelection);
+    term.onWriteParsed(() => { if (term.hasSelection() || !byId('selection').hidden) followTheSelection(); });
+    document.addEventListener('mouseup', () => {
+      if (android) emptyTheKeyboardOfWhatXtermSelected();
+      clearABlankSelection();
+      followTheSelection();
+    });
+    document.addEventListener('copy', copyAsTheBrowserAsks);
+    scrollWithTwoFingersAndSelectWithOne();
+    moveAnEndWithItsHandle(byId('selection-start'), { whichStays: 'last' });
+    moveAnEndWithItsHandle(byId('selection-end'), { whichStays: 'first' });
+  }
+
+  function emptyTheKeyboardOfWhatXtermSelected() {
+    const keyboard = term.textarea;
+    if (keyboard.selectionStart !== keyboard.selectionEnd) keyboard.value = '';
+  }
+
+  function clearABlankSelection() {
+    if (term.hasSelection() && !term.getSelection().trim()) term.clearSelection();
+  }
+
+  function copyAsTheBrowserAsks(event) {
+    const meansTheTerminal = event.target === document.body || term.element.contains(event.target);
+    if (!meansTheTerminal || !term.hasSelection()) return;
+    event.clipboardData.setData('text/plain', term.getSelection());
+    event.preventDefault();
+    term.clearSelection();
+  }
+
+  function followTheSelection() {
+    const selected = term.hasSelection();
+    byId('selection').hidden = !selected;
+    if (!selected) return showWhatWaited();
+    showTheViewBar(false);
+    byId('copy-selection').textContent = 'Copy';
+    placeCopyAndTheHandles();
+  }
+
+  function showWhatWaited() {
+    drawWhatWaited();
+    if (aNewSizeWaits) fitOnceNothingIsSelected();
+  }
+
+  function draw(bytes) {
+    held.push(bytes);
+    heldBytes += bytes.length;
+    if (heldBytes > MOST_HELD_BYTES) term.clearSelection();
+    drawWhatWaited();
+  }
+
+  function drawWhatWaited() {
+    if (drawing || held.length === 0 || term.hasSelection()) return;
+    drawing = true;
+    const bytes = joined(held, heldBytes);
+    held = [];
+    heldBytes = 0;
+    term.write(bytes, () => {
+      drawing = false;
+      drawWhatWaited();
+    });
+  }
+
+  function joined(chunks, length) {
+    const whole = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+      whole.set(chunk, at);
+      at += chunk.length;
+    }
+    return whole;
+  }
+
+  function fitOnceNothingIsSelected() {
+    aNewSizeWaits = term.hasSelection();
+    if (aNewSizeWaits) placeCopyAndTheHandles();
+    else fitTheTerminal();
+  }
+
+  function placeCopyAndTheHandles() {
+    const { start, end } = term.getSelectionPosition();
+    const box = screen.getBoundingClientRect();
+    const rows = rowsOnScreen().getBoundingClientRect();
+    const leftOf = column => rows.left - box.left + column * columnWidth();
+    const topOf = row => rows.top - box.top + row * rowHeight();
+    const put = (element, left, top) => {
+      element.style.left = `${between(0, left, box.width - element.offsetWidth)}px`;
+      element.style.top = `${between(0, top, box.height - element.offsetHeight)}px`;
+    };
+
+    const farthest = box.width - HANDLE_PX;
+    const lowest = box.height - HANDLE_PX;
+    const startTop = between(0, topOf(start.y + 1), lowest);
+    const endTop = between(0, topOf(end.y + 1), lowest);
+    let startLeft = between(0, leftOf(start.x) - HANDLE_PX, farthest);
+    let endLeft = between(0, leftOf(end.x), farthest);
+    if (startTop === endTop && Math.abs(endLeft - startLeft) < HANDLE_PX) {
+      endLeft = between(0, startLeft + HANDLE_PX, farthest);
+      startLeft = endLeft - HANDLE_PX;
+    }
+    put(byId('selection-start'), startLeft, startTop);
+    put(byId('selection-end'), endLeft, endTop);
+
+    const copy = byId('copy-selection');
+    const above = Math.min(topOf(start.y), startTop, endTop) - copy.offsetHeight - GAP_UNDER_COPY_PX;
+    const below = topOf(end.y + 1) + HANDLE_PX;
+    if (above >= 0) put(copy, leftOf(start.x), above);
+    else if (below + copy.offsetHeight <= box.height) put(copy, leftOf(start.x), below);
+    else put(copy, (box.width - copy.offsetWidth) / 2, (box.height - copy.offsetHeight) / 2);
+  }
+
+  function between(least, value, most) {
+    return Math.max(least, Math.min(value, most));
+  }
+
+  function copyTheSelection() {
+    if (!term.hasSelection()) return;
+    navigator.clipboard.writeText(term.getSelection()).then(
+      () => term.clearSelection(),
+      error => {
+        byId('copy-selection').textContent = refusal(error);
+        if (term.hasSelection()) placeCopyAndTheHandles();
+      },
+    );
+  }
+
+  function scrollWithTwoFingersAndSelectWithOne() {
     let finger = null;
+    let kept = null;
+    let dragging = false;
+    let endsASelection = false;
+    let middle = null;
+    let holding = null;
 
-    const follow = ({ identifier, clientY }) => { finger = { identifier, clientY }; };
-    const sameFinger = touches => [...touches].find(({ identifier }) => identifier === finger?.identifier);
+    const onASelectionTool = ({ target }) => byId('selection').contains(target);
+    const onTheTerminal = touches => [...touches].filter(touch =>
+      touch.target === screen || term.element.contains(touch.target) || onASelectionTool(touch));
+    const middleOf = fingers => fingers.reduce((sum, { clientY }) => sum + clientY, 0) / fingers.length;
 
-    const forgetALiftedFinger = ({ touches }) => { if (!sameFinger(touches)) finger = null; };
-
-    term.element.addEventListener('touchstart', ({ changedTouches }) => {
-      if (!finger) follow(changedTouches[0]);
+    screen.addEventListener('touchstart', ({ touches, changedTouches }) => {
+      const fingers = onTheTerminal(touches);
+      if (fingers.length > 1) return startToScroll(fingers);
+      const [put] = onTheTerminal(changedTouches);
+      if (!put || onASelectionTool(put)) return;
+      forgetTheFinger();
+      finger = { identifier: put.identifier, clientX: put.clientX, clientY: put.clientY };
+      endsASelection = term.hasSelection();
+      holding = setTimeout(selectTheWordUnderTheFinger, HOLD_MS);
     }, { passive: true });
-    term.element.addEventListener('touchend', forgetALiftedFinger);
-    term.element.addEventListener('touchcancel', forgetALiftedFinger);
 
-    term.element.addEventListener('touchmove', event => {
+    screen.addEventListener('touchmove', event => {
+      const fingers = onTheTerminal(event.touches);
+      if (fingers.length === 0) return;
       event.preventDefault();
-      const touch = sameFinger(event.touches);
-      if (!touch) return follow(event.changedTouches[0]);
-      const rows = Math.trunc((finger.clientY - touch.clientY) / rowHeight());
-      finger.clientY -= rows * rowHeight();
-      for (let row = 0; row < Math.abs(rows); row++) turnTheWheelOneLine(Math.sign(rows), touch);
+      if (middle !== null) return scrollTo(middleOf(fingers), fingers[0]);
+      if (finger) selectUpTo(fingers[0]);
     }, { passive: false });
+
+    screen.addEventListener('touchend', lift);
+    screen.addEventListener('touchcancel', lift);
+
+    screen.addEventListener('contextmenu', event => {
+      if (!finger && !onASelectionTool(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
+    function startToScroll(fingers) {
+      term.clearSelection();
+      forgetTheFinger();
+      middle = middleOf(fingers);
+    }
+
+    function scrollTo(now, touch) {
+      const rows = Math.trunc((middle - now) / rowHeight());
+      middle -= rows * rowHeight();
+      for (let row = 0; row < Math.abs(rows); row++) turnTheWheelOneLine(Math.sign(rows), touch);
+    }
+
+    function selectTheWordUnderTheFinger() {
+      kept = wordAt(cellAt(finger));
+      if (!kept) return;
+      screen.classList.add('selecting');
+      selectCells(kept);
+    }
+
+    function selectUpTo(touch) {
+      if (kept && !term.hasSelection()) return forgetTheFinger();
+      const moved = Math.hypot(touch.clientX - finger.clientX, touch.clientY - finger.clientY);
+      dragging ||= moved >= A_DRAG_STARTS_AFTER_PX;
+      if (!dragging) return;
+      clearTimeout(holding);
+      kept ??= { first: cellAt(finger), last: cellAt(finger) };
+      screen.classList.add('selecting');
+      const cell = cellAt(touch);
+      selectCells({ first: Math.min(kept.first, cell), last: Math.max(kept.last, cell) });
+    }
+
+    function lift(event) {
+      const fingers = onTheTerminal(event.touches);
+      middle = fingers.length > 1 ? middleOf(fingers) : null;
+      if (!finger || [...event.touches].some(({ identifier }) => identifier === finger.identifier)) return;
+      if (kept || endsASelection) event.preventDefault();
+      if (!kept && endsASelection) term.clearSelection();
+      clearABlankSelection();
+      forgetTheFinger();
+      followTheSelection();
+    }
+
+    function forgetTheFinger() {
+      clearTimeout(holding);
+      finger = kept = null;
+      dragging = false;
+      screen.classList.remove('selecting');
+    }
   }
 
   function turnTheWheelOneLine(deltaY, { clientX, clientY }) {
     term.element.dispatchEvent(new WheelEvent('wheel', {
       deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY, clientX, clientY, bubbles: true, cancelable: true,
     }));
+  }
+
+  function moveAnEndWithItsHandle(handle, { whichStays }) {
+    let stays = null;
+    let along = null;
+    let down = null;
+
+    handle.addEventListener('pointerdown', event => {
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const { first, last } = selectedCells();
+      const moves = whichStays === 'last' ? first : last;
+      stays = whichStays === 'last' ? last : first;
+      const rows = rowsOnScreen().getBoundingClientRect();
+      const middleOfTheCell = {
+        x: rows.left + (moves % term.cols + .5) * columnWidth(),
+        y: rows.top + (Math.floor(moves / term.cols) + .5) * rowHeight(),
+      };
+      along = pullTowards(middleOfTheCell.x, event.clientX, { from: rows.left, to: rows.right });
+      down = pullTowards(middleOfTheCell.y, event.clientY, { from: rows.top, to: rows.bottom });
+      screen.classList.add('selecting');
+    });
+    handle.addEventListener('pointermove', ({ clientX, clientY }) => {
+      if (stays === null || !term.hasSelection()) return;
+      const cell = cellAt({ clientX: along(clientX), clientY: down(clientY) });
+      selectCells({ first: Math.min(stays, cell), last: Math.max(stays, cell) });
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      stays = null;
+      screen.classList.remove('selecting');
+      followTheSelection();
+    });
+  }
+
+  function pullTowards(pulled, grabbedAt, { from, to }) {
+    const apart = pulled - grabbedAt;
+    const nearFrom = between(1, grabbedAt - from, 2 * HANDLE_PX);
+    const nearTo = between(1, to - grabbedAt, 2 * HANDLE_PX);
+    return finger => finger + apart * between(0, Math.min((finger - from) / nearFrom, (to - finger) / nearTo), 1);
+  }
+
+  function cellAt({ clientX, clientY }) {
+    const rows = rowsOnScreen().getBoundingClientRect();
+    const row = between(0, Math.floor((clientY - rows.top) / rowHeight()), term.rows - 1);
+    const column = between(0, Math.floor((clientX - rows.left) / columnWidth()), term.cols - 1);
+    return row * term.cols + column;
+  }
+
+  function lineOf(cell) {
+    return term.buffer.active.getLine(Math.floor(cell / term.cols));
+  }
+
+  function readCell(cell) {
+    return lineOf(cell)?.getCell(cell % term.cols);
+  }
+
+  function selectedCells() {
+    const { start, end } = term.getSelectionPosition();
+    return { first: start.y * term.cols + start.x, last: end.y * term.cols + end.x - 1 };
+  }
+
+  function selectCells({ first, last }) {
+    const from = readCell(first)?.getWidth() === 0 ? first - 1 : first;
+    const to = readCell(last)?.getWidth() === 2 ? last + 1 : last;
+    term.select(from % term.cols, Math.floor(from / term.cols), to - from + 1);
+  }
+
+  function wordAt(cell) {
+    if (!isInAWord(cell)) return null;
+    let first = cell;
+    let last = cell;
+    while (goesOnFromTheCellBefore(first) && isInAWord(first - 1)) first--;
+    while (goesOnFromTheCellBefore(last + 1) && isInAWord(last + 1)) last++;
+    return { first, last };
+  }
+
+  function isInAWord(cell) {
+    if (cell < 0 || cell >= term.rows * term.cols) return false;
+    const read = readCell(cell);
+    if (!read) return false;
+    const isTheRightHalfOfAWideLetter = read.getWidth() === 0;
+    return isTheRightHalfOfAWideLetter || !` ${term.options.wordSeparator}`.includes(read.getChars() || ' ');
+  }
+
+  function goesOnFromTheCellBefore(cell) {
+    return cell % term.cols !== 0 || Boolean(lineOf(cell)?.isWrapped);
   }
 
   function typeEachLetterWhileTheKeyboardComposes() {
@@ -316,7 +618,9 @@
     }, true);
 
     screen.addEventListener('keydown', event => {
-      if (isAndroidsKeyboard(event)) android = true;
+      if (android || !isAndroidsKeyboard(event)) return;
+      android = true;
+      emptyTheKeyboardOfWhatXtermSelected();
     }, true);
     beforeXterm('keydown', event => {
       lastKeyCode = event.keyCode;
@@ -557,7 +861,7 @@
       showThePopupOnceTheBlockEnded();
     };
     socket.onmessage = ({ data }) => {
-      if (typeof data !== 'string') return term.write(new Uint8Array(data));
+      if (typeof data !== 'string') return draw(new Uint8Array(data));
       const message = JSON.parse(data);
       if ('running_block' in message) showRunningBlock(message.running_block, message.running_line);
       if (message.ended && message.ended === root.dataset.block) showThePopupOnceTheBlockEnded();
@@ -586,6 +890,7 @@
   root.addEventListener('compositionend', noteTyping, true);
 
   byId('interrupt').addEventListener('click', event => {
+    term.clearSelection();
     dropTheLinesNotSentYet();
     event.target.disabled = true;
     fetch(`${sessionPath()}/terminal/interrupt`, { method: 'POST' })
@@ -618,6 +923,7 @@
   keys.addEventListener('click', event => {
     const key = event.target.closest('button')?.dataset.key;
     if (!key) return;
+    term.clearSelection();
     noteTyping();
     if (thePassphraseBarHasTheKeyboard() && key !== 'ctrl') return tapIntoThePassphrase(key);
     endTheKeyboardsWord();
@@ -641,6 +947,9 @@
     else enterFullScreen();
   });
   document.addEventListener('fullscreenchange', showWhetherFullScreenIsWhole);
+
+  byId('copy-selection').addEventListener('pointerdown', event => event.preventDefault());
+  byId('copy-selection').addEventListener('click', copyTheSelection);
 
   for (const bar of document.querySelectorAll('.clipboard-ask')) {
     bar.addEventListener('pointerdown', event => {
