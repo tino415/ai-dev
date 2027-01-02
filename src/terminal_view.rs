@@ -29,6 +29,14 @@ const STYLE: &str = r#"
 .view-layer .dots{display:none;margin:var(--s1);padding:0;background:var(--screen);border-color:currentColor;color:#d8d8d2;opacity:.5}
 .terminal-page.full .dots{display:inline-flex}
 .view-bar[hidden]~.dots{margin-top:calc(var(--s1) + var(--row-height,18px))}
+.copy,.handle{position:absolute;z-index:8;touch-action:none}
+.copy{width:max-content;height:auto;min-height:44px;min-width:72px;max-width:100%;white-space:normal;background:var(--agent);border-color:var(--agent);color:var(--onfill);font-weight:600}
+.handle{width:44px;height:44px;cursor:grab}
+.handle::before{content:"";position:absolute;top:0;width:20px;height:20px;background:var(--agent);border-radius:50%}
+#selection-start::before{right:0;border-top-right-radius:0}
+#selection-end::before{left:0;border-top-left-radius:0}
+.selecting .copy{visibility:hidden}
+@media (any-pointer:fine) and (not (any-pointer:coarse)){.handle{display:none}}
 .keys{display:flex;flex-wrap:wrap;gap:var(--s1);padding:var(--s1);border-top:1px solid var(--line2);background:var(--panel)}
 .terminal-page[data-keys="off"] .keys,
 .terminal-page[data-keys="auto"]:not([data-keyboard]) .keys{display:none}
@@ -57,6 +65,10 @@ const VIEW_BAR: &str = "<div class=\"view-layer\" id=\"view-layer\"><div class=\
 <button type=\"button\" id=\"keys-setting\">Keys auto</button>\
 <button type=\"button\" id=\"full-screen\">Full screen</button></div>\
 <button type=\"button\" class=\"dots\" id=\"dots\" aria-label=\"View\" aria-expanded=\"false\">⋯</button></div>";
+
+const SELECTION: &str = "<div id=\"selection\" hidden>\
+<div class=\"handle\" id=\"selection-start\"></div><div class=\"handle\" id=\"selection-end\"></div>\
+<button type=\"button\" class=\"copy\" id=\"copy-selection\">Copy</button></div>";
 
 const CLIPBOARD_ASKS: &str = "<div class=\"clipboard-asks\">\
 <div class=\"clipboard-ask\" id=\"clipboard-copy\" hidden>\
@@ -139,7 +151,7 @@ pub fn page(session: &str, running: bool, opened_for: Option<(String, String)>) 
 <div class=\"banner\" id=\"banner\" hidden><span id=\"running-line\"></span>\
 <button type=\"button\" class=\"no\" id=\"interrupt\">Interrupt</button></div>\
 <div class=\"screen\" id=\"screen\"{hidden_while_stopped}>\
-<div class=\"conn-center\"><span>{CONNECTING} <span class=\"cursor\"></span></span></div>{VIEW_BAR}{CLIPBOARD_ASKS}</div>\
+<div class=\"conn-center\"><span>{CONNECTING} <span class=\"cursor\"></span></span></div>{VIEW_BAR}{SELECTION}{CLIPBOARD_ASKS}</div>\
 <div class=\"keys\" id=\"keys\"{hidden_while_stopped}>{keys}</div>\
 <div class=\"ended-note\" id=\"stopped\"{hidden_while_running}>The session is not running.\
 <form method=\"post\" action=\"/sessions/{name}/start\" id=\"start\"><button class=\"primary\">Start session</button></form>\

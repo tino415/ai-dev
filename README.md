@@ -185,13 +185,22 @@ in a new tab: a live xterm.js view of the session. Typing works as in `tmux atta
 the line under the name says so, such as `Block sign-release is running here: what you type goes into its output.`,
 and its Interrupt sends Ctrl-C, also while you are scrolled up.
 
-The wheel or a finger drag scrolls through the last 2000 lines of the session, and the top right corner shows the
+The wheel or two fingers scroll through the last 2000 lines of the session, and the top right corner shows the
 place, such as `[5/177]`. Scrolling down, typing on a page, a key of the key row and a change of the terminal's size
 go back to the newest line, so what you type arrives whole. The place belongs to the session: every page and
 `tmux attach` on it scroll together, and closing the last page goes back to the newest line. In `tmux attach` itself
 `q` goes back, as in any tmux, and so it does for a view opened with tmux's own keys. A full-screen program such as
 `less` gets arrow keys instead, one per line, and a program that reads the mouse itself, such as `htop`, gets the wheel. A
-scroll does not count as typing into a running block. A mouse drag selects text in the browser.
+scroll does not count as typing into a running block.
+
+One finger selects: drag it, or hold it on a word for half a second, where a path or an address is one word. So does a
+mouse drag. A Copy button above the selection puts the text on the clipboard and clears the selection; if the browser
+refuses, the button shows why and the text stays selected. On a touch screen two handles move the ends of the selection.
+A tap only clears the selection, and the next tap opens the keyboard. Cmd+C copies and clears it; typing, a key of the
+key row, a scroll, Interrupt and opening View clear it. New output and a new size of the page wait while text is selected and show once it is cleared; past 1 MB of
+waiting output the selection clears by itself. A selection holds at most what is on the screen, and two windows side by
+side are copied together, row by row. In a program that reads the mouse a tap is a click and two fingers are the wheel,
+while one finger still selects; a mouse drag goes to the program.
 
 View opens a bar over the terminal; a tap on the terminal or on View closes it, and in full screen a tap on ⋯. The device keeps the text size and
 the key row's setting for all its sessions.
