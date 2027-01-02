@@ -4371,6 +4371,18 @@ impl Ui {
         self.lift_every_finger().await;
     }
 
+    async fn that_meet(&self, ids: &[&str]) -> Vec<String> {
+        self.eval(&format!(
+            "(() => {{ const ids = {ids:?}; \
+             const box = id => document.getElementById(id).getBoundingClientRect(); \
+             const meet = (one, other) => one.left < other.right && other.left < one.right \
+               && one.top < other.bottom && other.top < one.bottom; \
+             return ids.flatMap((id, at) => ids.slice(at + 1) \
+               .filter(other => meet(box(id), box(other))).map(other => `${{id}} over ${{other}}`)); }})()",
+        ))
+        .await
+    }
+
     async fn hold_a_finger(&self, (x, y): (f64, f64)) {
         self.touch(DispatchTouchEventType::TouchStart, x, y).await;
         tokio::time::sleep(LONGER_THAN_A_HOLD).await;
@@ -5848,17 +5860,8 @@ async fn on_the_last_row_copy_leaves_the_handles_free() {
 
     select_by_holding(&ui, "word", "word").await;
 
-    let covered: bool = ui
-        .eval(
-            "(() => { const box = id => document.getElementById(id).getBoundingClientRect(); \
-             const meet = (one, other) => one.left < other.right && other.left < one.right \
-               && one.top < other.bottom && other.top < one.bottom; \
-             return meet(box('copy-selection'), box('selection-start')) \
-               || meet(box('copy-selection'), box('selection-end')) \
-               || meet(box('selection-start'), box('selection-end')); })()",
-        )
-        .await;
-    assert!(!covered);
+    let tools = ["copy-selection", "selection-start", "selection-end"];
+    assert_eq!(ui.that_meet(&tools).await, Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -6072,6 +6075,56 @@ async fn in_full_screen_one_finger_selects_two_scroll_and_the_dots_clear_the_sel
     )
     .await;
     assert!(ui.eval::<bool>(THE_BROWSER_IS_FULL).await);
+}
+
+#[tokio::test]
+async fn in_full_screen_a_selection_at_the_top_right_leaves_the_dots_free() {
+    let _one = ONE_BROWSER_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (server, ui) = signed_in().await;
+    on_a_phone(&ui).await;
+    open_the_terminal_over_200_lines(&ui, &server).await;
+    ui.go_full_screen().await;
+    ui.wait_until("the rows fill their box", ROWS_FILL_THEIR_BOX)
+        .await;
+    tokio::time::sleep(LONGER_THAN_A_RESIZE_SETTLES).await;
+    type_into_the_terminal(
+        &ui.page,
+        "clear; for i in $(seq 9); do printf \"%${COLUMNS}s\\n\" | tr ' ' x; done",
+    )
+    .await;
+    ui.wait_until(
+        "the rows of letters",
+        "document.querySelectorAll('.xterm-rows > div')[8].textContent.startsWith('xxx')",
+    )
+    .await;
+    let row_height: f64 = ui
+        .eval("document.querySelector('.xterm-rows > div').getBoundingClientRect().height")
+        .await;
+    let first_row: f64 = ui
+        .eval("document.querySelector('.xterm-rows > div').getBoundingClientRect().top")
+        .await;
+
+    let mut covered = Vec::new();
+    for row in 0..8 {
+        for from in [20.0, 250.0, 340.0] {
+            let y = first_row + (f64::from(row) + 0.5) * row_height;
+            ui.drag_one_finger((from, y), (389.0, y)).await;
+            ui.wait_until("Copy shows", COPY_SHOWS).await;
+            let tools = ["dots", "copy-selection", "selection-start", "selection-end"];
+            for tools in ui.that_meet(&tools).await {
+                covered.push(format!("{tools} in row {row} from {from}"));
+            }
+        }
+    }
+    assert_eq!(covered, Vec::<String>::new());
+
+    ui.drag_one_finger((20.0, first_row + 1.0), (389.0, first_row + 1.0))
+        .await;
+    ui.tap(ui.middle_of("#dots").await).await;
+    ui.wait_until("the bar shows", &format!("!{NO_VIEW_BAR_SHOWS}"))
+        .await;
 }
 
 #[tokio::test]

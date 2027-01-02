@@ -389,12 +389,19 @@
       element.style.top = `${between(0, top, box.height - element.offsetHeight)}px`;
     };
 
+    const dots = byId('dots').getBoundingClientRect();
+    const overTheDots = (left, top, width, height) =>
+      left < dots.right - box.left && left + width > dots.left - box.left
+      && top < dots.bottom - box.top && top + height > dots.top - box.top;
+    const clearOfTheDots = (left, top) =>
+      overTheDots(left, top, HANDLE_PX, HANDLE_PX) ? dots.bottom - box.top : top;
+
     const farthest = box.width - HANDLE_PX;
     const lowest = box.height - HANDLE_PX;
-    const startTop = between(0, topOf(start.y + 1), lowest);
-    const endTop = between(0, topOf(end.y + 1), lowest);
     let startLeft = between(0, leftOf(start.x) - HANDLE_PX, farthest);
     let endLeft = between(0, leftOf(end.x), farthest);
+    const startTop = clearOfTheDots(startLeft, between(0, topOf(start.y + 1), lowest));
+    const endTop = clearOfTheDots(endLeft, between(0, topOf(end.y + 1), lowest));
     if (startTop === endTop && Math.abs(endLeft - startLeft) < HANDLE_PX) {
       endLeft = between(0, startLeft + HANDLE_PX, farthest);
       startLeft = endLeft - HANDLE_PX;
@@ -404,9 +411,12 @@
 
     const copy = byId('copy-selection');
     const above = Math.min(topOf(start.y), startTop, endTop) - copy.offsetHeight - GAP_UNDER_COPY_PX;
-    const below = topOf(end.y + 1) + HANDLE_PX;
-    if (above >= 0) put(copy, leftOf(start.x), above);
-    else if (below + copy.offsetHeight <= box.height) put(copy, leftOf(start.x), below);
+    const below = Math.max(topOf(end.y + 1), startTop, endTop) + HANDLE_PX;
+    const atTheStart = between(0, leftOf(start.x), box.width - copy.offsetWidth);
+    const besideTheDots = dots.left - box.left - copy.offsetWidth;
+    const hidesTheDots = overTheDots(atTheStart, above, copy.offsetWidth, copy.offsetHeight);
+    if (above >= 0) put(copy, hidesTheDots ? besideTheDots : atTheStart, above);
+    else if (below + copy.offsetHeight <= box.height) put(copy, atTheStart, below);
     else put(copy, (box.width - copy.offsetWidth) / 2, (box.height - copy.offsetHeight) / 2);
   }
 
